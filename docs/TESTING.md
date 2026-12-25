@@ -115,9 +115,9 @@
 | --- | --- |
 | 前置 | 已打开已配对电脑的 DSH 页面 |
 | 步骤 | 1) 页面调用 `window.__DSH_MOBILE_NATIVE__.capabilities()`；2) 对 `blob:` 文件依次调用 `files.save.begin`、`files.save.append`（192 KiB 分块）、`files.save.finish`；3) 在系统文件选择器中确认保存位置 |
-| 预期 | 能力列表只含 `files.save`；分块按单调 offset 写入，完成后所选文件字节与原文件一致，暂存目录被清理；取消时清理暂存且不弹保存框 |
+| 预期 | 能力列表含 `files.save`/`files.share` 等 15 项；按 client 契约 `begin({name,mime,bytes})→{id}`、`append({id,offset,data})→{nextOffset}`、`finish({id})→{ok:true}`；分块按单调 offset 写入，完成后所选文件字节与原文件一致，暂存目录被清理；取消时清理暂存且不弹保存框 |
 | 证据 | 页面状态、`hilog -T DshMobile`、保存后的文件校验 |
-| 备注 | 2026-12-25 已在模拟器 + 本地桩页面完成 `files.save` 与 `files.share` 的 `begin/append/cancel` 及 `clipboard.write`/`auth.renew`/`notification.notify`/`mobile.display-scale.get/set` 共 9 项能力端到端验证；真实 DSH 页面的 `finish` + 系统文件选择器/分享面板待真机验收 |
+| 备注 | 2026-12-25 已在模拟器 + 本地桩页面完成 `files.save` 与 `files.share` 的 `begin/append/cancel` 及若干能力的端到端验证；同日晚些时候真机对照 `client.js` 发现并修复了 `files.save`/`files.share` 的字段契约不一致，随后按 client 同款调用序列在真机桩页面完成 save/share **finish**（§11.15）。真实 DSH 文件预览菜单尚未走 |
 ### TC-37B 原生桥 `files.pick` / `camera.capture` / `clipboard.read`
 
 | 项 | 内容 |
@@ -870,6 +870,25 @@ D-05 就是靠这三条日志在真机上一轮定位的。
 | 3 | 再注入同一 throw 构建 → hilog `… <url> at EntryAbility.ets`（无 `aicode`）；读取 `dsh_mobile_settings` 的 `last_crash`：`aicode` 不存在、`EntryAbility.ets` 在、token 字符串不存在 |
 | 4 | revert 临时 throw，重装正常构建，App 启动回列表正常；自检 54 项全过 |
 
+### 11.15 2026-12-25 第十三轮：files.save / files.share 字段契约修复（TC-37）
+
+对照 dsh-mobile `client.js` 与 Android `NativeBridge.kt` 发现此前实现字段不匹配（真实 DSH 页面会失败）：
+- client `begin` 传 `{name, mime, bytes}`，期望 `{id}`；我们读 `byteLength/totalBytes`、回 `transferId`
+- client `append` 传 `{id, offset, data}`，要求 `{nextOffset}`；我们读 `transferId` 且不回 nextOffset
+- client `finish` 传 `{id}`，要求 `{ok:true}`；我们的 finish 无 value；mime 要到 finish 才读 input.mime
+
+修复：`SaveTransfer` 记 mime；begin 接受 `bytes`（保留旧别名）并回 `{id}`；append 接受 `id`、回 `{nextOffset}`；finish 回 `{ok:true}` 且 share 使用 `transfer.mime`；cancel 接受 `id`。另：DocumentViewPicker 的 URI 上 `fileIo.copyFileSync(source, uri)` 失败（生成 0 字节目标、页面收到 `storage`），改为 `fileIo.openSync(uri, READ_WRITE|TRUNC)` 循环 read/write（`copyToPickedUri`）后成功。
+
+真机桩页面（调用序列与 client.js 一致）：
+
+| 步骤 | 结果 |
+| --- | --- |
+| `files.save` begin/append/finish → 系统保存选择器 → 选择 Download → 确认 | 页面 `SAVE_OK:28`；`Download/com.huawei.hmos.browser/dsh-save-ok.txt` 28 字节，内容 `dsh save content 2026-12-25` 与源一致 |
+| `files.share` begin/append/finish → 系统「选择打开方式」分享面板（信息 / 哔哩哔哩 / 小红书 / 极空间 / 更多打开方式…） | 页面 `SHARE_OK:29` |
+| 取消/清理 | 返回取消后页面 `ERR:save:cancelled`；已删测试文件、停桩、移除 rport |
+
+备注：尚未在真实 DSH 文件预览菜单走完（需要带可预览文件的会话）；协议层已按 client.js 字段契约与 Android 实现对齐。
+
 ## 12. 真机待复测清单（协议/安全改动）
 
 本轮追平安卓 0.8.14 涉及协议、TLS、通知、权限与原生桥改动。模拟器已完成构建、安装、自检与桩网关端到端验证；插上真机后按以下顺序复测，并在提交信息中列出实际执行的 TC 编号：
@@ -884,4 +903,4 @@ D-05 就是靠这三条日志在真机上一轮定位的。
 | 6 | TC-38、TC-39、TC-40 | 返回后台保留 WebView 状态、崩溃摘要脱敏、点击任务通知直达对应会话 | TC-38/40 PASS；TC-39 待复测 |
 | 7 | TC-16B、TC-18B | 远程公网证书入口与已固定 CA 的远程降级保护（如有对应测试环境） | 待复测 |
 
-**第八轮补充（§11.10）**：原生桥扩至 15 项并真机桥接桩验证 PASS（`CAPS:15`、`clipboard.read`、`files.pick`、`camera.capture`、取消路径）；同构建再次确认 TC-32 前半（扫码界面可拉起）与 TC-34（取消无错误文案）；当晚补验 TC-32 自签 dsh2 二维码扫码配对 PASS（§11.10）；第九轮验证 TC-22 续期失败恢复与 10 分钟定时续期 PASS（§11.11）；第十轮验证 TC-23 删除记录后 Cookie 清理 PASS（§11.12）；第十一轮用桩验证 TC-13 的 409 客户端提示（§11.13）；第十二轮真机验证 TC-39 崩溃摘要脱敏（并修复 Windows 反斜杠路径未脱敏，§11.14）。仍未覆盖：TC-33（远程通道扫码）、TC-37 的真实 DSH 页 `files.save`/`files.share` finish、TC-15 网关侧策略、TC-16/17、TC-18B。
+**第八轮补充（§11.10）**：原生桥扩至 15 项并真机桥接桩验证 PASS（`CAPS:15`、`clipboard.read`、`files.pick`、`camera.capture`、取消路径）；同构建再次确认 TC-32 前半（扫码界面可拉起）与 TC-34（取消无错误文案）；当晚补验 TC-32 自签 dsh2 二维码扫码配对 PASS（§11.10）；第九轮验证 TC-22 续期失败恢复与 10 分钟定时续期 PASS（§11.11）；第十轮验证 TC-23 删除记录后 Cookie 清理 PASS（§11.12）；第十一轮用桩验证 TC-13 的 409 客户端提示（§11.13）；第十二轮真机验证 TC-39 崩溃摘要脱敏（并修复 Windows 反斜杠路径未脱敏，§11.14）；第十三轮修复 `files.save`/`files.share` 字段契约并用桩页面走通 finish（§11.15）。仍未覆盖：TC-33（远程通道扫码）、TC-37 的真实 DSH 文件预览菜单、TC-15 网关侧策略、TC-16/17、TC-18B。

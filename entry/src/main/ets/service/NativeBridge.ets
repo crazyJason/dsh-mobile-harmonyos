@@ -52,14 +52,16 @@ class SaveTransfer {
   readonly id: string;
   readonly kind: string;
   readonly name: string;
+  readonly mime: string;
   readonly directory: string;
   readonly totalBytes: number;
   received: number = 0;
 
-  constructor(id: string, kind: string, name: string, directory: string, totalBytes: number) {
+  constructor(id: string, kind: string, name: string, mime: string, directory: string, totalBytes: number) {
     this.id = id;
     this.kind = kind;
     this.name = name;
+    this.mime = mime;
     this.directory = directory;
     this.totalBytes = totalBytes;
   }
@@ -327,7 +329,12 @@ export class NativeBridgeHost {
       return;
     }
     const name: string | undefined = sanitizeFileName(readString(input, 'name'));
-    const totalBytes: number | undefined = readNumber(input, 'byteLength') ?? readNumber(input, 'totalBytes');
+    // dsh-mobile client contract: {name, mime, bytes}; older aliases stay accepted.
+    const totalBytes: number | undefined = readNumber(input, 'bytes')
+      ?? readNumber(input, 'byteLength') ?? readNumber(input, 'totalBytes');
+    const rawMime: string | undefined = readString(input, 'mime');
+    const mime: string = rawMime !== undefined && rawMime.length > 0 && rawMime.length <= 128
+      ? rawMime : 'application/octet-stream';
     if (name === undefined || totalBytes === undefined || !Number.isInteger(totalBytes) ||
         totalBytes <= 0 || totalBytes > BRIDGE_TOTAL_BYTES) {
       this.reply(requestId, false, undefined, 'bad_message');
@@ -344,8 +351,8 @@ export class NativeBridgeHost {
       this.reply(requestId, false, undefined, 'storage');
       return;
     }
-    this.transfers.set(id, new SaveTransfer(id, kind, name, directory, totalBytes));
-    this.reply(requestId, true, `{"transferId":${JSON.stringify(id)}}`);
+    this.transfers.set(id, new SaveTransfer(id, kind, name, mime, directory, totalBytes));
+    this.reply(requestId, true, `{"id":${JSON.stringify(id)}}`);
   }
 
   private append(requestId: string, input: JsonObject | undefined): void {
@@ -353,7 +360,8 @@ export class NativeBridgeHost {
       this.reply(requestId, false, undefined, 'bad_message');
       return;
     }
-    const transfer: SaveTransfer | undefined = this.transfers.get(readString(input, 'transferId') ?? '');
+    const transferId: string | undefined = readString(input, 'id') ?? readString(input, 'transferId');
+    const transfer: SaveTransfer | undefined = this.transfers.get(transferId ?? '');
     const offset: number | undefined = readNumber(input, 'offset');
     const base64: string | undefined = readString(input, 'data') ?? readString(input, 'base64');
     if (transfer === undefined || offset === undefined || base64 === undefined ||
@@ -383,7 +391,7 @@ export class NativeBridgeHost {
       return;
     }
     transfer.received += bytes.length;
-    this.reply(requestId, true);
+    this.reply(requestId, true, `{"nextOffset":${transfer.received}}`);
   }
 
   private finish(requestId: string, input: JsonObject | undefined): void {
@@ -391,7 +399,8 @@ export class NativeBridgeHost {
       this.reply(requestId, false, undefined, 'bad_message');
       return;
     }
-    const transfer: SaveTransfer | undefined = this.transfers.get(readString(input, 'transferId') ?? '');
+    const finishId: string | undefined = readString(input, 'id') ?? readString(input, 'transferId');
+    const transfer: SaveTransfer | undefined = this.transfers.get(finishId ?? '');
     if (transfer === undefined || transfer.received !== transfer.totalBytes) {
       this.reply(requestId, false, undefined, 'bad_message');
       return;
@@ -409,12 +418,12 @@ export class NativeBridgeHost {
         const want: Want = {
           action: 'ohos.want.action.sendData',
           uri: uri,
-          type: readString(input, 'mime') ?? 'application/octet-stream',
+          type: transfer.mime,
           flags: wantConstant.Flags.FLAG_AUTH_READ_URI_PERMISSION
         };
         context.startAbility(want).then(() => {
           this.cleanup(transfer);
-          this.reply(requestId, true);
+          this.reply(requestId, true, '{"ok":true}');
         }).catch((error: BusinessError) => {
           this.cleanup(transfer);
           this.reply(requestId, false, undefined, 'cancelled');
@@ -428,17 +437,18 @@ export class NativeBridgeHost {
     const options: picker.DocumentSaveOptions = { newFileNames: [transfer.name] };
     const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker();
     documentPicker.save(options).then((uris: Array<string>) => {
-      if (uris.length > 0) {
-        try {
-          fileIo.copyFileSync(source, uris[0]);
-        } catch (error) {
-          Log.warn('bridge save: could not write picked destination');
-          this.reply(requestId, false, undefined, 'storage');
-          return;
-        }
+      if (uris.length === 0) {
+        this.cleanup(transfer);
+        this.reply(requestId, false, undefined, 'cancelled');
+        return;
+      }
+      if (!this.copyToPickedUri(source, uris[0])) {
+        this.cleanup(transfer);
+        this.reply(requestId, false, undefined, 'storage');
+        return;
       }
       this.cleanup(transfer);
-      this.reply(requestId, true);
+      this.reply(requestId, true, '{"ok":true}');
     }).catch((error: BusinessError) => {
       this.cleanup(transfer);
       this.reply(requestId, false, undefined, 'cancelled');
@@ -446,12 +456,13 @@ export class NativeBridgeHost {
   }
 
   private cancel(requestId: string, input: JsonObject | undefined): void {
-    const transfer: SaveTransfer | undefined = this.transfers.get(input === undefined
-      ? '' : (readString(input, 'transferId') ?? ''));
+    const id: string | undefined = input === undefined
+      ? undefined : (readString(input, 'id') ?? readString(input, 'transferId'));
+    const transfer: SaveTransfer | undefined = this.transfers.get(id ?? '');
     if (transfer !== undefined) {
       this.cleanup(transfer);
     }
-    this.reply(requestId, true);
+    this.reply(requestId, true, '{"ok":true}');
   }
 
   private writeClipboard(requestId: string, input: JsonObject | undefined): void {
@@ -749,6 +760,43 @@ export class NativeBridgeHost {
       return;
     }
     this.reply(requestId, true, `{"text":${JSON.stringify(text)}}`);
+  }
+
+  /** Copies staged bytes into the DocumentViewPicker URI by opening it like the file pick reads. */
+  private copyToPickedUri(source: string, destination: string): boolean {
+    let input: fileIo.File | undefined = undefined;
+    let output: fileIo.File | undefined = undefined;
+    try {
+      input = fileIo.openSync(source, fileIo.OpenMode.READ_ONLY);
+      output = fileIo.openSync(destination, fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+      const buffer: ArrayBuffer = new ArrayBuffer(64 * 1024);
+      let count: number = fileIo.readSync(input.fd, buffer);
+      while (count > 0) {
+        let written: number = 0;
+        while (written < count) {
+          const view: Uint8Array = new Uint8Array(buffer, written, count - written);
+          const piece: ArrayBuffer = view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength);
+          const got: number = fileIo.writeSync(output.fd, piece);
+          if (got <= 0) {
+            return false;
+          }
+          written += got;
+        }
+        count = fileIo.readSync(input.fd, buffer);
+      }
+      return true;
+    } catch (error) {
+      const failure: BusinessError = error as BusinessError;
+      Log.warn(`bridge save: could not write picked destination (${failure.code})`);
+      return false;
+    } finally {
+      if (input !== undefined) {
+        try { fileIo.closeSync(input); } catch (error) { Log.warn('save source close failed'); }
+      }
+      if (output !== undefined) {
+        try { fileIo.closeSync(output); } catch (error) { Log.warn('save destination close failed'); }
+      }
+    }
   }
 
   private cleanup(transfer: SaveTransfer): void {
