@@ -5,6 +5,7 @@
  * re-renders of the device list, and a paired session is more expensive to rebuild than a view
  * switch. `view` is the single source of navigation truth.
  */
+import { webview } from '@kit.ArkWeb';
 import { promptAction } from '@kit.ArkUI';
 import { pasteboard, BusinessError } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
@@ -12,36 +13,40 @@ import { Log } from '../common/Log';
 import { Palette, formatRelative } from '../common/Theme';
 import { ScanOutcome, ScanStatus, scanPairingQr } from '../common/Scanner';
 import { DeviceRecord, DeviceStatus } from '../model/DeviceRecord';
-import { AppService, PairingInput, describeFailure, interpretPairingInput, toAuthFailure } from '../service/AppService';
+import { AppService, PairingInput, describeFailure, describePairingFailure, interpretPairingInput, toAuthFailure } from '../service/AppService';
 import { PairingTarget } from '../protocol/PairingKey';
 import { GatewayConnection, GatewayOrigin, isPrivateNetworkHost, parseManualAddress, parseOrigin } from '../protocol/Origin';
 import { GatewayDiscovery, NativeProbe } from '../protocol/GatewayHttp';
-import { BrowserView } from './BrowserView';
+import { BrowserView, BrowserNavigation } from './BrowserView';
 import { SelfCheckResult, runSelfCheck } from '../common/SelfCheck';
+import { TaskProgressService } from '../service/TaskProgressService';
+import { LOCALE_NAMES, SUPPORTED_LOCALES } from '../common/I18n';
+import { applyLocale, effectiveLocale, storedLocale } from '../common/LocalePreference';
 
 enum ViewName {
   LIST = 'LIST',
   ADD = 'ADD',
-  BROWSER = 'BROWSER'
+  BROWSER = 'BROWSER',
+  SETTINGS = 'SETTINGS'
 }
 
 /** Status text for one paired record. */
 function statusLabel(record: DeviceRecord): string {
   switch (record.status) {
     case DeviceStatus.CHECKING:
-      return '检测中';
+      return AppService.tr('status_checking');
     case DeviceStatus.REACHABLE:
-      return '可达';
+      return AppService.tr('status_reachable');
     case DeviceStatus.UNREACHABLE:
-      return '暂不可达';
+      return AppService.tr('status_unreachable');
     case DeviceStatus.REVOKED:
-      return '电脑端已移除';
+      return AppService.tr('status_revoked');
     case DeviceStatus.EXPIRED:
-      return '配对已过期';
+      return AppService.tr('status_expired');
     case DeviceStatus.ADDRESS_CHANGED:
-      return '地址已变化';
+      return AppService.tr('status_address_changed');
     default:
-      return '未检测';
+      return AppService.tr('status_none');
   }
 }
 
@@ -65,6 +70,7 @@ struct Index {
   @State private view: ViewName = ViewName.LIST;
   @State private devices: DeviceRecord[] = [];
   @State private activeDevice: DeviceRecord | undefined = undefined;
+  @State private initialRoute: string = '';
   @State private busy: boolean = false;
   @State private pairingError: string = '';
   @State private pairingStatus: string = '';
@@ -77,13 +83,67 @@ struct Index {
   @State private renameTarget: DeviceRecord | undefined = undefined;
   @State private renameValue: string = '';
   @State private showRenameSheet: boolean = false;
+  @State private localeTick: number = 0;
+  private statusTimer: number = -1;
+
+  onBackPress(): boolean {
+    if (this.view === ViewName.BROWSER) {
+      const controller: webview.WebviewController | undefined = BrowserNavigation.controller;
+      if (controller !== undefined && controller.accessBackward()) {
+        controller.backward();
+        return true;
+      }
+      // At WebView root, return false so the UIAbility moves to the background (targetSdk >= 12),
+      // preserving the live WebView, scroll position and draft (Android 0.8.9 parity).
+      return false;
+    }
+    if (this.view === ViewName.SETTINGS || this.view === ViewName.ADD) {
+      this.view = ViewName.LIST;
+      return true;
+    }
+    return false;
+  }
 
   aboutToAppear(): void {
+    AppService.navigationListener = (nav) => {
+      const target = AppService.get().find(nav.deviceKey);
+      if (target !== undefined) {
+        // Unmount the current BrowserView first so a notification tap while already browsing
+        // remounts it with the validated `/?dsh-session=...` route (Android 0.8.9 parity).
+        this.view = ViewName.LIST;
+        this.activeDevice = undefined;
+        setTimeout(() => {
+          this.activeDevice = target;
+          this.initialRoute = nav.route;
+          this.view = ViewName.BROWSER;
+        }, 50);
+      }
+    };
     AppService.get().initialize().then(() => {
       this.reloadDevices();
+      AppService.deliverNavigation();
     }).catch(() => {
-      this.toast('读取本地配对记录失败');
+      this.toast(AppService.tr('error_load_devices'));
     });
+    const context: common.UIAbilityContext | undefined = AppService.get().abilityContext();
+    if (context !== undefined) {
+      TaskProgressService.get().init(context).catch(() => {
+        Log.warn('task progress settings unavailable');
+      });
+    }
+    // Periodic reachability refresh while the list is visible (Android DeviceStatusPoller parity).
+    this.statusTimer = setInterval(() => {
+      if (this.view === ViewName.LIST && !this.busy) {
+        this.refreshStatuses();
+      }
+    }, 30_000);
+  }
+
+  aboutToDisappear(): void {
+    if (this.statusTimer >= 0) {
+      clearInterval(this.statusTimer);
+      this.statusTimer = -1;
+    }
   }
 
   private reloadDevices(): void {
@@ -128,19 +188,109 @@ struct Index {
     promptAction.showToast({ message: message, duration: 2200 });
   }
 
+  /** Enables or disables task notifications, requesting the system permission on the way in. */
+  private toggleTaskNotifications(): void {
+    const enabled: boolean = TaskProgressService.get().isEnabled();
+    TaskProgressService.get().setEnabled(!enabled, AppService.get().abilityContext()).then((ok: boolean) => {
+      this.toast(ok
+        ? (enabled ? AppService.tr('task_notify_disabled') : AppService.tr('task_notify_enabled'))
+        : AppService.tr('notify_permission_needed'));
+      this.localeTick++;
+    }).catch(() => {
+      this.toast(AppService.tr('task_notify_failed'));
+    });
+  }
+
+  private localeLabel(locale: string): string {
+    return locale === 'system'
+      ? LOCALE_NAMES['system'][effectiveLocale(AppService.get().abilityContext())]
+      : LOCALE_NAMES[locale][locale];
+  }
+
+  private selectLocale(locale: string): void {
+    const context: common.UIAbilityContext | undefined = AppService.get().abilityContext();
+    if (context !== undefined) {
+      applyLocale(context, locale);
+      this.localeTick++;
+      this.toast(this.localeLabel(locale));
+    }
+  }
+
+  @Builder
+  settingsView() {
+    Column({ space: 10 }) {
+      Row({ space: 12 }) {
+        Button('‹')
+          .fontSize(20)
+          .width(38)
+          .height(38)
+          .backgroundColor(Palette.surfaceRaised)
+          .fontColor(Palette.textPrimary)
+          .borderRadius(12)
+          .onClick(() => { this.view = ViewName.LIST; })
+        Text(AppService.tr('settings'))
+          .fontSize(17)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(Palette.textPrimary)
+          .layoutWeight(1)
+      }
+      Row() {
+        Text(AppService.tr(TaskProgressService.get().isEnabled() ? 'task_notify_on' : 'task_notify_off'))
+          .fontSize(15)
+          .fontColor(Palette.textPrimary)
+        Blank()
+        Text(AppService.tr(TaskProgressService.get().isEnabled() ? 'disable_task_notify' : 'enable_task_notify'))
+          .fontSize(12)
+          .fontColor(Palette.accent)
+      }
+      .width('100%')
+      .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+      .backgroundColor(Palette.surface)
+      .borderRadius(12)
+      .onClick(() => this.toggleTaskNotifications())
+      Text(AppService.tr('interface_language'))
+        .fontSize(13)
+        .fontColor(Palette.textMuted)
+        .width('100%')
+        .margin({ top: 8 })
+      ForEach(SUPPORTED_LOCALES, (locale: string) => {
+        Row() {
+          Text(this.localeLabel(locale))
+            .fontSize(15)
+            .fontColor(Palette.textPrimary)
+          Blank()
+          if (storedLocale(AppService.get().abilityContext()) === locale) {
+            Text(AppService.tr('selected'))
+              .fontSize(12)
+              .fontColor(Palette.accent)
+          }
+        }
+        .width('100%')
+        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+        .backgroundColor(Palette.surface)
+        .borderRadius(12)
+        .onClick(() => this.selectLocale(locale))
+      }, (locale: string) => locale)
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ left: 16, right: 16, top: 20, bottom: 32 })
+    .backgroundColor(Palette.background)
+  }
+
   private readClipboard(): void {
     pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
       const text: string = data.getPrimaryText();
       if (text.length > 0) {
         this.pairInput = text.trim();
         this.pairingError = '';
-        this.toast('已从剪贴板粘贴');
+        this.toast(AppService.tr('clip_pasted'));
       } else {
-        this.toast('剪贴板里没有文本');
+        this.toast(AppService.tr('clip_empty'));
       }
     }).catch((error: BusinessError) => {
       Log.warn('clipboard read unavailable');
-      this.toast('无法读取剪贴板，请手动粘贴');
+      this.toast(AppService.tr('clip_failed'));
     });
   }
 
@@ -157,7 +307,7 @@ struct Index {
     }
     const context: common.UIAbilityContext | undefined = AppService.get().abilityContext();
     if (context === undefined) {
-      this.toast('扫码暂不可用，请改用粘贴配对链接');
+      this.toast(AppService.tr('scan_unavailable'));
       return;
     }
     this.pairingError = '';
@@ -169,7 +319,7 @@ struct Index {
         return;
       }
       if (outcome.status !== ScanStatus.SCANNED) {
-        this.pairingError = '扫码没有成功，请改用「从剪贴板粘贴」';
+        this.pairingError = AppService.tr('scan_failed');
         return;
       }
       const parsed: PairingInput = interpretPairingInput(outcome.text);
@@ -179,16 +329,16 @@ struct Index {
       }
       this.pairInput = outcome.text;
       if (parsed.target === undefined) {
-        this.pairingError = '二维码里只有配对密钥，请再选择电脑或填写地址';
+        this.pairingError = AppService.tr('scan_key_only');
         return;
       }
-      this.toast('已识别配对二维码');
+      this.toast(AppService.tr('scan_recognized'));
       // The link carries its origin, so pairing can continue without another tap: the code is
       // short-lived and every extra step risks an expired pairing code.
       this.startPairing();
     }).catch(() => {
       this.scanQrBusy = false;
-      this.pairingError = '扫码没有成功，请改用「从剪贴板粘贴」';
+      this.pairingError = AppService.tr('scan_failed');
     });
   }
 
@@ -202,10 +352,10 @@ struct Index {
     AppService.get().discoverLan(false).then((found: GatewayDiscovery[]) => {
       this.discovered = found;
       if (found.length === 0) {
-        this.toast('未发现电脑，请确认两者在同一网络');
+        this.toast(AppService.tr('discovered_none'));
       }
     }).catch((error: Object) => {
-      this.toast('扫描失败');
+      this.toast(AppService.tr('scan_failed'));
     }).then(() => {
       this.scanBusy = false;
     });
@@ -236,7 +386,7 @@ struct Index {
       if (this.selectedDiscovery !== undefined) {
         originText = this.selectedDiscovery.origin.serialized();
         if (this.selectedDiscovery.instanceId !== key.instanceId) {
-          this.pairingError = '配对密钥与所选电脑不是同一台，请重新在电脑端生成配对链接';
+          this.pairingError = AppService.tr('key_mismatch');
           return;
         }
       } else if (this.manualHost.trim().length > 0) {
@@ -244,26 +394,27 @@ struct Index {
         // 443 public), because appending the LAN port to a tunnel hostname only times out.
         const manual: GatewayOrigin | undefined = parseManualAddress(this.manualHost);
         if (manual === undefined) {
-          this.pairingError = '电脑地址格式不正确';
+          this.pairingError = AppService.tr('bad_address');
           return;
         }
         originText = manual.serialized();
       } else {
-        this.pairingError = '请先扫描局域网并选择一台电脑，或填写电脑地址';
+        this.pairingError = AppService.tr('need_origin');
         return;
       }
       const origin: GatewayOrigin | undefined = parseOrigin(originText);
       if (origin === undefined) {
-        this.pairingError = '电脑地址格式不正确';
+        this.pairingError = AppService.tr('bad_address');
         return;
       }
       target = new PairingTarget(new GatewayConnection(origin, origin.serialized()), key, !isPrivateNetworkHost(origin.host));
     }
+    const pairHost: string = target.origin().host;
     const displayName: string = this.selectedDiscovery === undefined
-      ? target.origin().host
+      ? pairHost
       : this.selectedDiscovery.deviceName;
     this.busy = true;
-    this.pairingStatus = '正在验证电脑身份并配对…';
+    this.pairingStatus = AppService.tr('pairing_in_progress');
     AppService.get().pair(target, 'DeepSeek Harness HarmonyOS', displayName).then(() => {
       this.pairInput = '';
       this.manualHost = '';
@@ -272,9 +423,9 @@ struct Index {
       this.pairingStatus = '';
       this.view = ViewName.LIST;
       this.reloadDevices();
-      this.toast('配对成功');
+      this.toast(AppService.tr('paired_success'));
     }).catch((error: Object) => {
-      this.pairingError = describeFailure(toAuthFailure(error));
+      this.pairingError = describePairingFailure(toAuthFailure(error), pairHost);
       this.pairingStatus = '';
     }).then(() => {
       this.busy = false;
@@ -286,7 +437,7 @@ struct Index {
       || record.deviceToken.length === 0) {
       // dsh-mobile deletes a revoked device, so the last probe reports EXPIRED rather than REVOKED;
       // both mean this credential no longer works and both need a fresh pairing.
-      this.toast('这台电脑已不再信任本设备，请删除记录后重新配对');
+      this.toast(AppService.tr('pair_untrusted'));
       return;
     }
     this.activeDevice = record;
@@ -307,9 +458,9 @@ struct Index {
     promptAction.showActionMenu({
       title: record.name,
       buttons: [
-        { text: '立即检测', color: Palette.textPrimary },
-        { text: '重命名', color: Palette.textPrimary },
-        { text: '删除本机记录', color: Palette.danger }
+        { text: AppService.tr('action_probe'), color: Palette.textPrimary },
+        { text: AppService.tr('rename'), color: Palette.textPrimary },
+        { text: AppService.tr('action_delete'), color: Palette.danger }
       ]
     }).then((result: promptAction.ActionMenuSuccessResponse) => {
       if (result.index === 0) {
@@ -328,17 +479,17 @@ struct Index {
 
   private confirmDelete(record: DeviceRecord): void {
     promptAction.showDialog({
-      title: '删除本地记录',
-      message: `删除后本机不再保存「${record.name}」的凭据，电脑端授权不受影响。`,
+      title: AppService.tr('delete_title'),
+      message: AppService.trFormat('delete_message', record.name),
       buttons: [
-        { text: '取消', color: Palette.textSecondary },
-        { text: '删除', color: Palette.danger }
+        { text: AppService.tr('cancel'), color: Palette.textSecondary },
+        { text: AppService.tr('delete'), color: Palette.danger }
       ]
     }).then((result: promptAction.ShowDialogSuccessResponse) => {
       if (result.index === 1) {
         AppService.get().remove(record.key).then(() => {
           this.reloadDevices();
-          this.toast('已删除本地记录');
+          this.toast(AppService.tr('deleted'));
         });
       }
     }).catch((error: BusinessError) => {
@@ -349,14 +500,14 @@ struct Index {
   /** Runs the pure protocol rules on this device and reports the outcome. */
   private showSelfCheck(): void {
     const result: SelfCheckResult = runSelfCheck();
-    const title: string = result.ok() ? '协议自检通过' : '协议自检失败';
+    const title: string = result.ok() ? AppService.tr('selfcheck_passed') : AppService.tr('selfcheck_failed');
     const body: string = result.ok()
-      ? `${result.passed.length} 项检查全部通过，当前安装的构建与桌面插件协议一致。`
-      : `${result.failed.length} 项失败：\n${result.failed.join('\n')}`;
+      ? AppService.trFormat('selfcheck_passed_summary', String(result.passed.length))
+      : AppService.trFormat('selfcheck_failed_summary', String(result.failed.length)) + '\n' + result.failed.join('\n');
     promptAction.showDialog({
       title: title,
       message: body,
-      buttons: [{ text: '知道了', color: Palette.accent }]
+      buttons: [{ text: AppService.tr('ok'), color: Palette.accent }]
     }).catch(() => {
       Log.warn('self-check dialog dismissed');
     });
@@ -445,16 +596,16 @@ struct Index {
   @Builder
   emptyState() {
     Column({ space: 14 }) {
-      Text('还没有配对的电脑')
+      Text(AppService.tr('empty_title'))
         .fontSize(17)
         .fontColor(Palette.textPrimary)
         .fontWeight(FontWeight.Medium)
-      Text('先在电脑的 DeepSeek Harness 中启用「移动访问」并生成配对二维码，\n再用手机扫码（或粘贴链接）完成配对。')
+      Text(AppService.tr('empty_hint'))
         .fontSize(13)
         .fontColor(Palette.textSecondary)
         .textAlign(TextAlign.Center)
         .lineHeight(20)
-      Button('添加电脑')
+      Button(AppService.tr('add_device'))
         .fontSize(14)
         .height(42)
         .backgroundColor(Palette.accent)
@@ -464,11 +615,16 @@ struct Index {
           this.pairingStatus = '';
           this.view = ViewName.ADD;
         })
-      Text('运行协议自检')
+      Text(AppService.tr('self_check'))
         .fontSize(12)
         .fontColor(Palette.textMuted)
         .padding(6)
         .onClick(() => this.showSelfCheck())
+      Text(`${AppService.tr('settings')} · ${AppService.tr('interface_language')}`)
+        .fontSize(12)
+        .fontColor(Palette.accent)
+        .padding(6)
+        .onClick(() => { this.view = ViewName.SETTINGS; })
     }
     .width('100%')
     .padding({ top: 56, bottom: 56, left: 20, right: 20 })
@@ -479,8 +635,16 @@ struct Index {
   listView() {
     Column() {
       Row({ space: 12 }) {
-        this.titleBlock('DSH Mobile', '连接电脑上的 DeepSeek Harness')
+        this.titleBlock('DSH Mobile', AppService.tr('app_subtitle'))
         Blank()
+        Button('⚙')
+          .fontSize(18)
+          .width(40)
+          .height(40)
+          .backgroundColor(Palette.surfaceRaised)
+          .fontColor(Palette.textPrimary)
+          .borderRadius(12)
+          .onClick(() => { this.view = ViewName.SETTINGS; })
         // ASCII '+' on purpose: the full-width U+FF0B has no glyph in the device font stack on
         // HarmonyOS 7 and degrades to a tiny square, so the button looked broken on a real phone.
         Button('+')
@@ -507,10 +671,23 @@ struct Index {
             ForEach(this.devices, (record: DeviceRecord) => {
               this.deviceCard(record)
             }, (record: DeviceRecord) => `${record.key}:${record.status}`)
-            Text('轻点连接，长按管理这台电脑')
+            Text(AppService.tr('list_hint'))
               .fontSize(12)
               .fontColor(Palette.textMuted)
               .margin({ top: 8 })
+            Row({ space: 16 }) {
+              Text(AppService.tr('settings'))
+                .fontSize(12)
+                .fontColor(Palette.accent)
+              Text('·')
+                .fontSize(12)
+                .fontColor(Palette.textMuted)
+              Text(AppService.tr('interface_language'))
+                .fontSize(12)
+                .fontColor(Palette.accent)
+            }
+            .padding({ top: 10, bottom: 10 })
+            .onClick(() => { this.view = ViewName.SETTINGS; })
           }
         }
         .width('100%')
@@ -541,7 +718,7 @@ struct Index {
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
       Text(this.selectedDiscovery !== undefined && this.selectedDiscovery.instanceId === entry.instanceId
-        ? '已选择' : '选择')
+        ? AppService.tr('selected') : AppService.tr('select'))
         .fontSize(11)
         .fontColor(this.selectedDiscovery !== undefined && this.selectedDiscovery.instanceId === entry.instanceId
           ? Palette.accent : Palette.textSecondary)
@@ -569,7 +746,7 @@ struct Index {
           .onClick(() => {
             this.view = ViewName.LIST;
           })
-        this.titleBlock('添加电脑', '扫码、粘贴链接或扫描局域网')
+        this.titleBlock(AppService.tr('add_device'), AppService.tr('add_subtitle'))
         Blank()
       }
       .width('100%')
@@ -578,10 +755,10 @@ struct Index {
       Scroll() {
         Column({ space: 18 }) {
           Column({ space: 6 }) {
-            Text('1. 在电脑端生成配对二维码')
+            Text(AppService.tr('step1'))
               .fontSize(13)
               .fontColor(Palette.textSecondary)
-            Text('DeepSeek Harness → 移动访问 → 生成配对二维码（或复制配对链接）。扫码时让二维码留在电脑屏幕上；局域网场景请让手机与电脑连同一个 Wi-Fi。')
+            Text(AppService.tr('step1_hint'))
               .fontSize(12)
               .fontColor(Palette.textMuted)
               .lineHeight(18)
@@ -590,7 +767,7 @@ struct Index {
           .width('100%')
 
           Column({ space: 10 }) {
-            Text('2. 扫码，或粘贴配对链接 / 裸密钥')
+            Text(AppService.tr('step2'))
               .fontSize(13)
               .fontColor(Palette.textSecondary)
             TextArea({ text: this.pairInput, placeholder: 'https://192.168.1.10:3443/mobile-access/pair#key=dsh2.…' })
@@ -606,7 +783,7 @@ struct Index {
                 this.pairingError = '';
               })
             Row({ space: 10 }) {
-              Button(this.scanQrBusy ? '正在扫码…' : '扫一扫二维码')
+              Button(this.scanQrBusy ? AppService.tr('scan_qr_busy') : AppService.tr('scan_qr'))
                 .fontSize(13)
                 .height(36)
                 .layoutWeight(1)
@@ -615,7 +792,7 @@ struct Index {
                 .borderRadius(10)
                 .enabled(!this.scanQrBusy && !this.busy)
                 .onClick(() => this.scanPairingCode())
-              Button('从剪贴板粘贴')
+              Button(AppService.tr('paste_clipboard'))
                 .fontSize(13)
                 .height(36)
                 .layoutWeight(1)
@@ -631,11 +808,11 @@ struct Index {
 
           Column({ space: 10 }) {
             Row({ space: 8 }) {
-              Text('3. 选择电脑（局域网扫描）')
+              Text(AppService.tr('step3'))
                 .fontSize(13)
                 .fontColor(Palette.textSecondary)
                 .layoutWeight(1)
-              Button(this.scanBusy ? '扫描中…' : '扫描局域网')
+              Button(this.scanBusy ? AppService.tr('scan_lan_busy') : AppService.tr('scan_lan'))
                 .fontSize(12)
                 .height(32)
                 .backgroundColor(Palette.surfaceRaised)
@@ -653,14 +830,14 @@ struct Index {
             } else if (this.scanBusy) {
               Row({ space: 10 }) {
                 LoadingProgress().width(18).height(18).color(Palette.accent)
-                Text('正在搜索运行 DSH Mobile 插件的电脑…')
+                Text(AppService.tr('scanning'))
                   .fontSize(12)
                   .fontColor(Palette.textMuted)
               }
               .width('100%')
             }
 
-            TextInput({ text: this.manualHost, placeholder: '或手动填写 192.168.1.10:3443' })
+            TextInput({ text: this.manualHost, placeholder: AppService.tr('manual_placeholder') })
               .height(40)
               .fontSize(13)
               .fontColor(Palette.textPrimary)
@@ -693,7 +870,7 @@ struct Index {
             .width('100%')
           }
 
-          Button(this.busy ? '配对中…' : '开始配对')
+          Button(this.busy ? AppService.tr('pairing') : AppService.tr('start_pair'))
             .width('100%')
             .height(46)
             .fontSize(15)
@@ -704,7 +881,7 @@ struct Index {
             .enabled(!this.busy)
             .onClick(() => this.startPairing())
 
-          Text('配对成功后，本机保存的设备凭据只对这台电脑有效；电脑端「设备」页面可随时撤销。')
+          Text(AppService.tr('pair_footer'))
             .fontSize(11)
             .fontColor(Palette.textMuted)
             .lineHeight(16)
@@ -725,7 +902,7 @@ struct Index {
   @Builder
   renameSheet() {
     Column({ space: 12 }) {
-      Text('重命名电脑')
+      Text(AppService.tr('rename_title'))
         .fontSize(15)
         .fontColor(Palette.textPrimary)
       TextInput({ text: this.renameValue })
@@ -738,7 +915,7 @@ struct Index {
           this.renameValue = value;
         })
       Row({ space: 12 }) {
-        Button('取消')
+        Button(AppService.tr('cancel'))
           .layoutWeight(1)
           .height(40)
           .backgroundColor(Palette.surface)
@@ -747,7 +924,7 @@ struct Index {
             this.showRenameSheet = false;
             this.renameTarget = undefined;
           })
-        Button('保存')
+        Button(AppService.tr('save'))
           .layoutWeight(1)
           .height(40)
           .backgroundColor(Palette.accent)
@@ -768,12 +945,16 @@ struct Index {
         this.listView()
       } else if (this.view === ViewName.ADD) {
         this.addView()
+      } else if (this.view === ViewName.SETTINGS) {
+        this.settingsView()
       } else if (this.view === ViewName.BROWSER && this.activeDevice !== undefined) {
         BrowserView({
           record: this.activeDevice,
+          initialRoute: this.initialRoute,
           onExit: () => {
             this.view = ViewName.LIST;
             this.activeDevice = undefined;
+            this.initialRoute = '';
             this.reloadDevices();
           }
         })

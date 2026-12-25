@@ -554,7 +554,17 @@ TLS 信任：
 - 收到 `device_revoked` / `401` 时，客户端应把该设备标记为已撤销并提示重新配对；
 - 与 `native-renew` 一样需要限流与去重。
 
-### 5.7 其他端点（非配对必需）
+### 5.7 `GET /mobile-access/tasks`（任务进度快照，可选）
+
+上游插件 0.9.18+ 提供的只读任务进度接口，用于手机端常驻通知、实况窗与桌面卡片；旧插件返回 404，客户端应静默忽略。
+
+- 认证：与 `/mobile-access/background-events` 相同的已配对短期 Session Cookie（`dsh_ma_session` / `__Host-dsh_ma_session`），不需要页面加载；TLS 仍按已存 CA 固定或系统信任库校验。
+- 响应：`200` + `Cache-Control: no-store`，`application/json`，上限 64 KiB；`401` 表示 Session 失效（客户端清缓存并续期一次），`400`（带查询串）/`405`（非 GET）视为协议错误。
+- 结构：`{"version":1,"generatedAt":<ms>,"tasks":[{"sessionId","title","state","turn","step","tool"?,"startedAt","updatedAt","parentSessionId"?}]}`；`state` 是闭集 `waiting|running|failed|cancelled|completed|idle`，`title` 上限 80 个 Unicode 码点，工具名 `[A-Za-z0-9_.:-]{1,64}`；只含结构元数据，不含提示词、工具参数或输出。
+- 实时事件：`GET /mobile-access/background-events`（SSE）会发送 `task-progress-snapshot`（连接时一次）与 `task-progress`（全量快照，非增量），以及既有的 `task-notify` / `device-revoked`。
+- 客户端规则：根任务（`parentSessionId` 缺省）才计数；通知内容指纹排除 `tool`/`step`，避免同一轮进度反复点亮锁屏（上游 #558）。
+
+### 5.8 其他端点（非配对必需）
 
 | 端点 | 说明 |
 | --- | --- |

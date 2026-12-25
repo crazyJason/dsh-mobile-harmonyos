@@ -386,9 +386,183 @@ export async function fetchServedCertificate(origin: GatewayOrigin, timeoutMs: n
     await withTimeout(tlsSocket.connect(connectOptions), timeoutMs);
     const raw: socket.X509CertRawData = await withTimeout(tlsSocket.getRemoteCertificate(), timeoutMs);
     return new Uint8Array(raw.data);
-  } catch (error) {
-    return undefined;
   } finally {
     await closeQuietly(tlsSocket);
+  }
+}
+
+/** One parsed SSE frame from `/mobile-access/background-events`. */
+export class SseEvent {
+  readonly event: string;
+  readonly data: string;
+
+  constructor(event: string, data: string) {
+    this.event = event;
+    this.data = data;
+  }
+}
+
+export class EventStreamHandle {
+  private socket: socket.TLSSocket;
+  private closed: boolean = false;
+
+  constructor(tlsSocket: socket.TLSSocket) {
+    this.socket = tlsSocket;
+  }
+
+  isClosed(): boolean {
+    return this.closed;
+  }
+
+  async cancel(): Promise<void> {
+    this.closed = true;
+    await closeQuietly(this.socket);
+  }
+}
+
+function decodeUtf8(bytes: Uint8Array): string {
+  return util.TextDecoder.create('utf-8', { ignoreBOM: true }).decodeToString(bytes);
+}
+
+/**
+ * Long-lived SSE reader for `/mobile-access/background-events`.
+ * Shares the pinned TLS trust anchor with `tlsRequest`, parses SSE frames incrementally, and
+ * hands cancellation back to the caller so a reconnect can cleanly close the socket.
+ */
+export async function tlsEventStream(origin: GatewayOrigin, path: string,
+  options: TlsRequestOptions, headers: Map<string, string>,
+  onEvent: (event: SseEvent) => void, onClose: () => void): Promise<EventStreamHandle> {
+  if (options.mode === TrustMode.PINNED && options.pinnedCaPem === undefined) {
+    throw transportFailure('refusing a pinned stream without a CA');
+  }
+  const tlsSocket: socket.TLSSocket = socket.constructTLSSocketInstance();
+  const chunks: Uint8Array[] = [];
+  const handle: EventStreamHandle = new EventStreamHandle(tlsSocket);
+  let wake: (() => void) | undefined = undefined;
+  const notify: () => void = () => {
+    const pending: (() => void) | undefined = wake;
+    wake = undefined;
+    if (pending !== undefined) {
+      pending();
+    }
+  };
+  try {
+    await tlsSocket.bind({ address: '0.0.0.0', port: 0, family: 1 });
+    tlsSocket.on('error', (error: BusinessError) => {
+      Log.warn(`sse socket error ${error.code}`);
+      notify();
+    });
+    tlsSocket.on('message', (info: socket.SocketMessageInfo) => {
+      chunks.push(new Uint8Array(info.message));
+      notify();
+    });
+    const secureOptions: socket.TLSSecureOptions = {};
+    if (options.mode === TrustMode.PINNED && options.pinnedCaPem !== undefined) {
+      secureOptions.ca = options.pinnedCaPem;
+    }
+    await withTimeout(tlsSocket.connect({
+      address: { address: origin.host, port: origin.port, family: 1 },
+      secureOptions: secureOptions,
+      skipRemoteValidation: options.mode === TrustMode.SKIP
+    }), options.timeoutMs);
+    const requestHeaders: Map<string, string> = new Map<string, string>(headers);
+    requestHeaders.set('accept', 'text/event-stream');
+    requestHeaders.set('cache-control', 'no-cache');
+    const head: string = buildHead(origin, 'GET', path, 0, requestHeaders);
+    await withTimeout(tlsSocket.send(toArrayBuffer(asciiToBytes(head))), options.timeoutMs);
+    const deadline: number = Date.now() + options.timeoutMs;
+    let parsed: ParsedHead | undefined = undefined;
+    while (Date.now() < deadline && parsed === undefined) {
+      parsed = parseHead(concat(chunks));
+      if (parsed === undefined) {
+        await new Promise<void>((resolve: () => void) => {
+          wake = resolve;
+          setTimeout(() => {
+            if (wake === resolve) { wake = undefined; resolve(); }
+          }, 100);
+        });
+      }
+    }
+    if (parsed === undefined) {
+      throw timeoutFailure();
+    }
+    if (parsed.status === 401) {
+      throw new AuthFailure(AuthFailureKind.PAIRING_EXPIRED, 'progress stream session rejected');
+    }
+    const streamType: string = parsed.headers.get('content-type') ?? '';
+    if (parsed.status !== 200 || streamType.toLowerCase().indexOf('text/event-stream') < 0) {
+      throw new AuthFailure(AuthFailureKind.SERVER_UNAVAILABLE, 'progress stream rejected');
+    }
+    let unconsumed: string = decodeUtf8(concat(chunks).slice(parsed.headerBytes));
+    let eventName: string = 'message';
+    let dataLines: string[] = [];
+    let lastDataAt: number = Date.now();
+    void (async () => {
+      try {
+        while (!handle.isClosed()) {
+          while (unconsumed.indexOf('\n') >= 0) {
+            const cut: number = unconsumed.indexOf('\n');
+            let line: string = unconsumed.substring(0, cut);
+            unconsumed = unconsumed.substring(cut + 1);
+            if (line.endsWith('\r')) {
+              line = line.substring(0, line.length - 1);
+            }
+            if (line.length === 0) {
+              if (dataLines.length > 0) {
+                lastDataAt = Date.now();
+                onEvent(new SseEvent(eventName, dataLines.join('\n')));
+                eventName = 'message';
+                dataLines = [];
+              }
+              continue;
+            }
+            if (line.startsWith('event:')) {
+              eventName = line.substring(6).trim();
+            } else if (line.startsWith('data:')) {
+              const value: string = line.substring(5).trim();
+              if (value.length <= MAX_BODY_BYTES && dataLines.length < 16) {
+                dataLines.push(value);
+              }
+            }
+          }
+          if (unconsumed.length > MAX_BODY_BYTES) {
+            throw new AuthFailure(AuthFailureKind.INVALID_RESPONSE, 'sse line too large');
+          }
+          if (chunks.length > 0) {
+            unconsumed += decodeUtf8(concat(chunks));
+            chunks.length = 0;
+            lastDataAt = Date.now();
+          }
+          if (Date.now() - lastDataAt > options.timeoutMs) {
+            break;
+          }
+          await new Promise<void>((resolve: () => void) => {
+            wake = resolve;
+            setTimeout(() => {
+              if (wake === resolve) { wake = undefined; resolve(); }
+            }, 1000);
+          });
+        }
+      } catch (error) {
+        Log.warn('sse stream ended with an error');
+      } finally {
+        wake = undefined;
+        handle.cancel().catch(() => {
+          Log.warn('sse close failed');
+        });
+        onClose();
+      }
+    })();
+    return handle;
+  } catch (error) {
+    await closeQuietly(tlsSocket);
+    if (error instanceof AuthFailure) {
+      throw error;
+    }
+    const business: BusinessError = error as BusinessError;
+    if (typeof business.code === 'number') {
+      throw classifySocketError(business);
+    }
+    throw transportFailure('sse transport failure');
   }
 }

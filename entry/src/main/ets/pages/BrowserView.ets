@@ -10,17 +10,32 @@ import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { preferences } from '@kit.ArkData';
+import { fileIo } from '@kit.CoreFileKit';
+import { picker } from '@kit.CoreFileKit';
 import { Log } from '../common/Log';
 import { Palette } from '../common/Theme';
 import { DeviceRecord } from '../model/DeviceRecord';
+import { SETTINGS_PREF_NAME } from '../model/TaskFormStore';
 import { AppService, describeSessionFailure, toAuthFailure } from '../service/AppService';
-import { isExternalHttps, isPinnedAuthority, isSameOrigin } from '../protocol/Origin';
+import { TaskProgressService } from '../service/TaskProgressService';
+import { BridgeHooks, NativeBridgeHost } from '../service/NativeBridge';
+import { NATIVE_BRIDGE_SHIM } from '../common/NativeBridgeScript';
+import { isExternalHttps, isPinnedAuthority, isSameOrigin, isSameOriginBlob } from '../protocol/Origin';
+import { resolveDownloadName } from '../protocol/DownloadName';
+import { isRestorableDocumentUrl, saveableDocumentUrl } from '../protocol/LastDocument';
 
 const SESSION_REFRESH_MS: number = 10 * 60 * 1000;
+
+/** Page-level back handling needs access to the active WebView history controller. */
+export class BrowserNavigation {
+  static controller: webview.WebviewController | undefined = undefined;
+}
 
 @Component
 export struct BrowserView {
   @Prop record: DeviceRecord = new DeviceRecord();
+  @Prop initialRoute: string = '';
   onExit: () => void = () => undefined;
 
   @State private url: string = '';
@@ -30,11 +45,36 @@ export struct BrowserView {
   @State private pageTitle: string = '';
   @State private loading: boolean = true;
   private controller: webview.WebviewController = new webview.WebviewController();
+  private bridge: NativeBridgeHost = new NativeBridgeHost();
+  private messagePort: webview.WebMessagePort | undefined = undefined;
+  private pagePort: webview.WebMessagePort | undefined = undefined;
+  private bridgeReloaded: boolean = false;
+  private displayScale: number = 1;
   private sslConfirmed: boolean = false;
   private refreshTimer: number = -1;
 
   aboutToAppear(): void {
+    this.setupDownloadDelegate();
+    BrowserNavigation.controller = this.controller;
+    this.displayScale = this.readDisplayScale();
+    const hooks: BridgeHooks = new BridgeHooks();
+    hooks.renew = (): Promise<void> => AppService.get().renewSession(this.record).then(() => undefined);
+    hooks.switchComputer = (): void => this.onExit();
+    hooks.readScale = (): number => this.displayScale;
+    hooks.applyScale = (scale: number): void => {
+      this.displayScale = scale;
+      this.saveDisplayScale(scale);
+      try { this.controller.zoom(scale * 100); } catch (error) { Log.warn('page zoom unavailable'); }
+    };
+    this.bridge.attach(AppService.get().abilityContext(), (payload: string) => {
+      try {
+        this.messagePort?.postMessageEvent(payload);
+      } catch (error) {
+        Log.warn('bridge reply could not be posted');
+      }
+    }, hooks);
     this.open();
+    TaskProgressService.get().start(this.record);
     this.refreshTimer = setInterval(() => {
       if (this.ready) {
         AppService.get().renewSession(this.record).catch((error: Object) => {
@@ -45,10 +85,73 @@ export struct BrowserView {
   }
 
   aboutToDisappear(): void {
+    BrowserNavigation.controller = undefined;
     if (this.refreshTimer >= 0) {
       clearInterval(this.refreshTimer);
       this.refreshTimer = -1;
     }
+    this.bridge.detach();
+    TaskProgressService.get().stop();
+  }
+
+  /**
+   * Downloads from the paired origin are saved through the system document picker, using the
+   * real filename (Content-Disposition -> /api/file?path= -> URL) instead of `file.bin`.
+   * Cross-origin downloads are refused: no untrusted bytes ever reach the picker.
+   */
+  private setupDownloadDelegate(): void {
+    const delegate: webview.WebDownloadDelegate = new webview.WebDownloadDelegate();
+    delegate.onBeforeDownload((item: webview.WebDownloadItem) => {
+      this.handleDownloadItem(item);
+    });
+    delegate.onDownloadFinish((item: webview.WebDownloadItem) => {
+      if (item.getState() === webview.WebDownloadState.COMPLETED) {
+        this.saveDownloadedFile(item);
+      }
+    });
+    webview.WebDownloadManager.setDownloadDelegate(delegate);
+  }
+
+  private handleDownloadItem(item: webview.WebDownloadItem): void {
+    const url: string = item.getUrl();
+    if (!isSameOrigin(this.record.origin(), url)) {
+      Log.warn('blocked download from a non-paired origin');
+      item.cancel();
+      return;
+    }
+    const name: string = resolveDownloadName(item.getSuggestedFileName(), url);
+    const context: common.UIAbilityContext | undefined = AppService.get().abilityContext();
+    if (context === undefined) {
+      item.cancel();
+      return;
+    }
+    const tempPath: string = `${context.cacheDir}/dsh-download-${Date.now()}-${name}`;
+    try {
+      item.start(tempPath);
+    } catch (error) {
+      Log.warn('could not start download');
+      item.cancel();
+    }
+  }
+
+  private saveDownloadedFile(item: webview.WebDownloadItem): void {
+    const name: string = resolveDownloadName(item.getSuggestedFileName(), item.getUrl());
+    const source: string = item.getFullPath();
+    const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker();
+    const options: picker.DocumentSaveOptions = { newFileNames: [name] };
+    documentPicker.save(options).then((uris: Array<string>) => {
+      if (uris.length === 0) {
+        return;
+      }
+      try {
+        fileIo.copyFileSync(source, uris[0]);
+      } catch (error) {
+        Log.warn('could not write the picked download destination');
+        promptAction.showToast({ message: AppService.tr('browser_save_failed') });
+      }
+    }).catch((error: BusinessError) => {
+      Log.warn('download destination picker was cancelled');
+    });
   }
 
   /** Renews the session, installs cookies, then mounts the page. */
@@ -59,12 +162,98 @@ export struct BrowserView {
       AppService.get().markConnected(this.record).catch(() => {
         Log.warn('could not record the connection time');
       });
-      this.url = `${this.record.origin().serialized()}/`;
+      this.url = this.initialRoute.length > 0
+        ? `${this.record.origin().serialized()}${this.initialRoute}`
+        : this.restoreDocumentUrl();
       this.ready = true;
     }).catch((error: Object) => {
+      TaskProgressService.get().clearSession();
       this.failure = describeSessionFailure(toAuthFailure(error));
       this.loading = false;
     });
+  }
+
+  private readDisplayScale(): number {
+    try {
+      const context: common.UIAbilityContext | undefined = AppService.get().abilityContext();
+      if (context === undefined) { return 1; }
+      const prefs: preferences.Preferences = preferences.getPreferencesSync(context,
+        { name: SETTINGS_PREF_NAME });
+      const scale: number = prefs.getSync(`display_scale_${this.record.origin().key()}`, 1) as number;
+      return Number.isFinite(scale) && scale >= 0.8 && scale <= 1.25 ? scale : 1;
+    } catch (error) {
+      return 1;
+    }
+  }
+
+  private saveDisplayScale(scale: number): void {
+    try {
+      const context: common.UIAbilityContext | undefined = AppService.get().abilityContext();
+      if (context === undefined) { return; }
+      const prefs: preferences.Preferences = preferences.getPreferencesSync(context,
+        { name: SETTINGS_PREF_NAME });
+      prefs.putSync(`display_scale_${this.record.origin().key()}`, scale);
+      prefs.flush();
+    } catch (error) {
+      Log.warn('could not persist the display scale');
+    }
+  }
+
+  /** Restores the last successful root document URL on the same paired origin. */
+  private restoreDocumentUrl(): string {
+    const origin = this.record.origin();
+    const fallback: string = `${origin.serialized()}/`;
+    try {
+      const context: common.UIAbilityContext | undefined = AppService.get().abilityContext();
+      if (context === undefined) {
+        return fallback;
+      }
+      const prefs: preferences.Preferences = preferences.getPreferencesSync(context,
+        { name: SETTINGS_PREF_NAME });
+      const saved: string = prefs.getSync(`last_document_url_${origin.key()}`, '') as string;
+      return isRestorableDocumentUrl(origin, saved) ? saved : fallback;
+    } catch (error) {
+      return fallback;
+    }
+  }
+
+  private saveDocumentUrl(): void {
+    const origin = this.record.origin();
+    const safe: string | undefined = saveableDocumentUrl(origin, this.controller.getUrl());
+    if (safe === undefined) {
+      return;
+    }
+    try {
+      const context: common.UIAbilityContext | undefined = AppService.get().abilityContext();
+      if (context === undefined) {
+        return;
+      }
+      const prefs: preferences.Preferences = preferences.getPreferencesSync(context,
+        { name: SETTINGS_PREF_NAME });
+      prefs.putSync(`last_document_url_${origin.key()}`, safe);
+      prefs.flush();
+    } catch (error) {
+      Log.warn('could not persist the last document URL');
+    }
+  }
+
+  /** Creates the WebMessagePort pair and injects `window.dshMobileNative` into the page. */
+  private setupBridgePorts(): void {
+    try {
+      if (this.messagePort === undefined) {
+        const ports: Array<webview.WebMessagePort> = this.controller.createWebMessagePorts();
+        this.messagePort = ports[0];
+        this.pagePort = ports[1];
+        this.messagePort.onMessageEvent((data: webview.WebMessage) => {
+          this.bridge.postMessage(String(data));
+        });
+      }
+      if (this.pagePort !== undefined) {
+        this.controller.postMessage('dshMobileNative', [this.pagePort], `${this.record.origin().serialized()}/`);
+      }
+    } catch (error) {
+      Log.warn('native bridge port setup failed');
+    }
   }
 
   private retry(): void {
@@ -100,7 +289,7 @@ export struct BrowserView {
         event.handler.handleConfirm();
       } else {
         event.handler.handleCancel();
-        this.failure = '网关证书与配对信息不一致，已阻止连接';
+        this.failure = AppService.tr('browser_cert_mismatch');
         this.loading = false;
       }
     }).catch(() => {
@@ -111,6 +300,9 @@ export struct BrowserView {
   /** Keeps the container on the paired origin and hands other HTTPS links to the browser. */
   private handleLoadIntercept(event: OnLoadInterceptEvent): boolean {
     const target: string = event.data.getRequestUrl();
+    if (isSameOriginBlob(this.record.origin(), target)) {
+      return false;
+    }
     if (isSameOrigin(this.record.origin(), target)) {
       return false;
     }
@@ -172,7 +364,7 @@ export struct BrowserView {
           try {
             this.controller.refresh();
           } catch (error) {
-            promptAction.showToast({ message: '页面尚未就绪' });
+            promptAction.showToast({ message: AppService.tr('page_not_ready') });
           }
         })
     }
@@ -184,7 +376,7 @@ export struct BrowserView {
   @Builder
   failureOverlay() {
     Column({ space: 14 }) {
-      Text('无法打开电脑端页面')
+      Text(AppService.tr('browser_failure_title'))
         .fontSize(16)
         .fontColor(Palette.textPrimary)
         .fontWeight(FontWeight.Medium)
@@ -194,13 +386,13 @@ export struct BrowserView {
         .textAlign(TextAlign.Center)
         .lineHeight(20)
       Row({ space: 12 }) {
-        Button('重试')
+        Button(AppService.tr('retry'))
           .height(40)
           .layoutWeight(1)
           .backgroundColor(Palette.accent)
           .fontColor(Palette.onAccent)
           .onClick(() => this.retry())
-        Button('返回列表')
+        Button(AppService.tr('back_to_list'))
           .height(40)
           .layoutWeight(1)
           .backgroundColor(Palette.surfaceRaised)
@@ -235,15 +427,35 @@ export struct BrowserView {
               this.handleSslError(event);
             })
             .onLoadIntercept((event: OnLoadInterceptEvent) => this.handleLoadIntercept(event))
-            .onPageBegin(() => {
-              this.loading = true;
-            })
+    .onPageBegin(() => {
+      this.loading = true;
+    })
             .onProgressChange((event: OnProgressChangeEvent) => {
               this.progress = event.newProgress;
             })
             .onPageEnd(() => {
               this.loading = false;
               this.progress = 0;
+              this.saveDocumentUrl();
+              if (this.displayScale !== 1) {
+                try { this.controller.zoom(this.displayScale * 100); } catch (error) {
+                  Log.warn('page zoom unavailable');
+                }
+              }
+              try {
+                this.controller.runJavaScript(NATIVE_BRIDGE_SHIM);
+                this.setupBridgePorts();
+                this.controller.runJavaScript('window.__dshBridgeHost = typeof window.__DSH_MOBILE_NATIVE__;').then((result: string) => {
+                  if (result.indexOf('undefined') >= 0 && !this.bridgeReloaded) {
+                    this.bridgeReloaded = true;
+                    this.controller.refresh();
+                  }
+                }).catch(() => {
+                  Log.warn('bridge host probe failed');
+                });
+              } catch (error) {
+                Log.warn('native bridge shim could not be installed');
+              }
             })
             .onTitleReceive((event: OnTitleReceiveEvent) => {
               this.pageTitle = event.title;
@@ -258,7 +470,7 @@ export struct BrowserView {
         } else {
           Column({ space: 12 }) {
             LoadingProgress().width(32).height(32).color(Palette.accent)
-            Text('正在建立安全连接…')
+            Text(AppService.tr('connecting'))
               .fontSize(13)
               .fontColor(Palette.textSecondary)
           }

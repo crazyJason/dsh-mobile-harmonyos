@@ -23,6 +23,14 @@
     {
       "name": "reason_camera",
       "value": "Scan the pairing QR code shown by DeepSeek Harness"
+    },
+    {
+      "name": "widget_task_title",
+      "value": "DSH Task Progress"
+    },
+    {
+      "name": "widget_task_desc",
+      "value": "Passive home-screen card for DSH live task progress"
     }
   ]
 }

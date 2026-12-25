@@ -4,14 +4,19 @@
  * UI components talk to this singleton only; every network call is bounded and every failure is
  * translated into the classified `AuthFailure` the UI knows how to explain.
  */
-import { common } from '@kit.AbilityKit';
+import { common, Want } from '@kit.AbilityKit';
+import { sanitizeNotificationNavigate } from '../protocol/SessionRoute';
 import { webview } from '@kit.ArkWeb';
+import { preferences } from '@kit.ArkData';
+import { SETTINGS_PREF_NAME } from '../model/TaskFormStore';
 import { Log } from '../common/Log';
+import { trContext, trFormatContext } from '../common/LocalePreference';
 import { GatewayClient, GatewayDiscovery, GatewayMetadata, NativeProbe, NativeSession, asAuthFailure } from '../protocol/GatewayHttp';
 import { AuthFailure, AuthFailureKind } from '../protocol/AuthFailure';
 import { DeviceRecord, DeviceStatus, AccessMode, caPemToDer } from '../model/DeviceRecord';
 import { DeviceStore } from '../model/DeviceStore';
 import { GatewayOrigin, isPrivateNetworkHost, parseConnection } from '../protocol/Origin';
+import { isRemoteCandidate, needsTailscaleVpnNotice } from '../protocol/RemoteHost';
 import { derToPem, sha256Hex } from '../protocol/CertPin';
 import { LanDiscovery } from '../protocol/Discovery';
 import { fetchServedCertificate } from '../protocol/TlsHttp';
@@ -34,9 +39,9 @@ export function describeSessionFailure(failure: AuthFailure): string {
     case AuthFailureKind.PAIRING_EXPIRED:
       // dsh-mobile deletes the device record when it is revoked, so the gateway answers
       // `401 authentication_failed` and the client cannot tell "revoked" from "credential lost".
-      return '这台电脑已不再信任本设备（可能已在电脑端移除），请重新配对';
+      return AppService.tr('pair_untrusted');
     case AuthFailureKind.DEVICE_EXPIRED:
-      return '设备凭据已过期，请重新配对';
+      return AppService.tr('error_expired');
     default:
       return describeFailure(failure);
   }
@@ -46,30 +51,40 @@ export function describeSessionFailure(failure: AuthFailure): string {
 export function describeFailure(failure: AuthFailure): string {
   switch (failure.kind) {
     case AuthFailureKind.PAIRING_EXPIRED:
-      return '配对码已失效或已被使用，请在电脑上重新生成配对链接';
+      return AppService.tr('error_pairing_expired');
     case AuthFailureKind.DEVICE_REVOKED:
-      return '这台电脑已撤销本设备的授权，请重新配对';
+      return AppService.tr('error_revoked');
     case AuthFailureKind.DEVICE_EXPIRED:
-      return '设备凭据已过期，请重新配对';
+      return AppService.tr('error_expired');
     case AuthFailureKind.DEVICE_LIMIT:
-      return '这台电脑的配对设备数量已达上限，请先在电脑端移除不用的设备';
+      return AppService.tr('error_device_limit');
     case AuthFailureKind.RATE_LIMITED:
-      return '请求过于频繁，请稍后再试';
+      return AppService.tr('error_rate_limited');
     case AuthFailureKind.SOURCE_NETWORK_UNTRUSTED:
-      return '电脑端的可信网段不允许当前来源访问';
+      return AppService.tr('error_untrusted_network');
     case AuthFailureKind.TIMEOUT:
-      return '连接超时，请确认手机与电脑在同一网络且移动访问已开启';
+      return AppService.tr('error_timeout');
     case AuthFailureKind.TLS:
-      return '证书校验失败：网关证书与配对信息不一致';
+      return AppService.tr('error_tls');
     case AuthFailureKind.SERVER_UNAVAILABLE:
-      return '电脑端网关暂时不可用，请检查 DSH 的移动访问面板';
+      return AppService.tr('error_server');
     case AuthFailureKind.INVALID_RESPONSE:
-      return '网关响应不符合协议，可能插件版本过旧';
+      return AppService.tr('error_invalid_response');
     case AuthFailureKind.STORAGE:
-      return '无法在本机安全保存设备凭据，请检查系统存储状态';
+      return AppService.tr('error_storage');
     default:
-      return '无法连接电脑，请检查网络与移动访问开关';
+      return AppService.tr('error_network');
   }
+}
+
+export function describePairingFailure(failure: AuthFailure, host?: string): string {
+  const base: string = describeFailure(failure);
+  if (host !== undefined && needsTailscaleVpnNotice(host) &&
+      (failure.kind === AuthFailureKind.TIMEOUT || failure.kind === AuthFailureKind.NETWORK ||
+       failure.kind === AuthFailureKind.SOURCE_NETWORK_UNTRUSTED)) {
+    return `${base}\n${AppService.tr('tailscale_notice')}`;
+  }
+  return base;
 }
 
 /** Normalizes any thrown value into the classified failure the UI explains. */
@@ -96,39 +111,94 @@ export class PairingInput {
 export function interpretPairingInput(rawValue: string): PairingInput {
   const text: string = rawValue.trim();
   if (text.length === 0) {
-    return new PairingInput(undefined, undefined, undefined, '请粘贴电脑端复制的配对链接或密钥');
+    return new PairingInput(undefined, undefined, undefined, AppService.tr('error_input_empty'));
   }
   const connection = parseConnection(text);
   if (connection !== undefined) {
     const key: PairingKey | undefined = pairingKeyFromUrl(connection.initialUrl);
     if (key === undefined) {
       return new PairingInput(undefined, connection.origin, undefined,
-        '链接里没有有效的配对密钥，请在电脑端重新生成配对链接');
+        AppService.tr('error_bad_key'));
     }
     // One classification rule for the whole client (PROTOCOL §3.4): timeouts, the list label and the
     // "private entry must serve its CA" rule must not disagree with each other.
-    const remote: boolean = !isPrivateNetworkHost(connection.origin.host);
+    const remote: boolean = isRemoteCandidate(connection.origin.host);
     return new PairingInput(new PairingTarget(connection, key, remote), connection.origin, key, '');
   }
   const key: PairingKey | undefined = parsePairingKey(text);
   if (key !== undefined) {
     return new PairingInput(undefined, undefined, key, '');
   }
-  return new PairingInput(undefined, undefined, undefined, '无法识别的配对信息，请粘贴完整的配对链接');
+  return new PairingInput(undefined, undefined, undefined, AppService.tr('error_unknown_input'));
+}
+
+export class PendingNavigation {
+  readonly deviceKey: string;
+  readonly route: string;
+
+  constructor(deviceKey: string, route: string) {
+    this.deviceKey = deviceKey;
+    this.route = route;
+  }
 }
 
 export class AppService {
+  static pendingNavigate: string | undefined = undefined;
+  static pendingDeviceKey: string | undefined = undefined;
+  static navigationListener: ((nav: PendingNavigation) => void) | undefined = undefined;
   private static instance: AppService | undefined = undefined;
   private store: DeviceStore = new DeviceStore();
   private context: common.UIAbilityContext | undefined = undefined;
   private devices: DeviceRecord[] = [];
   private initialized: boolean = false;
 
+  static captureWant(want: Want): void {
+    const params: Record<string, Object> | undefined = want.parameters;
+    if (params === undefined) {
+      return;
+    }
+    const rawRoute: string | undefined = typeof params['dsh_navigate'] === 'string'
+      ? params['dsh_navigate'] as string : undefined;
+    const rawKey: string | undefined = typeof params['dsh_device_key'] === 'string'
+      ? params['dsh_device_key'] as string : undefined;
+    AppService.pendingNavigate = sanitizeNotificationNavigate(rawRoute);
+    AppService.pendingDeviceKey = rawKey === undefined || rawKey.length > 256 ? undefined : rawKey;
+  }
+
+  /** Consumes a validated notification tap route exactly once, on a known paired computer. */
+  static consumeNavigation(): PendingNavigation | undefined {
+    const route: string | undefined = AppService.pendingNavigate;
+    const key: string | undefined = AppService.pendingDeviceKey;
+    AppService.pendingNavigate = undefined;
+    AppService.pendingDeviceKey = undefined;
+    if (route === undefined || key === undefined) {
+      return undefined;
+    }
+    const instance: AppService = AppService.get();
+    return instance.find(key) === undefined ? undefined : new PendingNavigation(key, route);
+  }
+
+  static deliverNavigation(): void {
+    const nav: PendingNavigation | undefined = AppService.consumeNavigation();
+    if (nav !== undefined && AppService.navigationListener !== undefined) {
+      AppService.navigationListener(nav);
+    }
+  }
+
   static get(): AppService {
     if (AppService.instance === undefined) {
       AppService.instance = new AppService();
     }
     return AppService.instance;
+  }
+
+  /** Localized user-facing string for the current interface language choice. */
+  static tr(key: string): string {
+    return trContext(AppService.instance?.context, key);
+  }
+
+  static trFormat(key: string, first: string, second?: string, third?: string): string {
+    return trFormatContext(AppService.instance?.context, key, first, second, third);
   }
 
   /** Called once from EntryAbility so UI pages never need to look up the ability context. */
@@ -198,6 +268,8 @@ export class AppService {
     const target: DeviceRecord | undefined = this.find(key);
     if (target !== undefined) {
       await this.store.deleteSecret(target);
+      this.clearSessionCookies();
+      this.clearLastDocumentUrl(target.origin());
     }
     this.devices = this.devices.filter((record: DeviceRecord) => record.key !== key);
     await this.store.save(this.devices);
@@ -216,6 +288,7 @@ export class AppService {
   /** Pairs one computer from a validated target and persists the resulting credential. */
   async pair(target: PairingTarget, label: string, displayName: string): Promise<PairingResult> {
     const origin: GatewayOrigin = target.origin();
+    this.clearSessionCookies();
     // A remote computer that once pinned a CA must never be downgraded by a key that does not
     // require one: the saved anchor outranks the new key (PROTOCOL §3.3 rule 4).
     const hasSavedCa: boolean = this.hasPinnedCaFor(target.key.instanceId);
@@ -370,6 +443,29 @@ export class AppService {
    * ArkWeb stores host-only cookies per origin, so the exact paired origin URL is used and the
    * HttpOnly aliases are written with `includeHttpOnly`.
    */
+  /** Clears injected ArkWeb session cookies on delete/re-pair (ARCHITECTURE §15 gap). */
+  private clearSessionCookies(): void {
+    try {
+      webview.WebCookieManager.clearSessionCookieSync();
+    } catch (error) {
+      Log.warn('could not clear session cookies');
+    }
+  }
+
+  private clearLastDocumentUrl(origin: GatewayOrigin): void {
+    if (this.context === undefined) {
+      return;
+    }
+    try {
+      const prefs: preferences.Preferences = preferences.getPreferencesSync(this.context,
+        { name: SETTINGS_PREF_NAME });
+      prefs.putSync(`last_document_url_${origin.key()}`, '');
+      prefs.flush();
+    } catch (error) {
+      Log.warn('could not clear the last document URL');
+    }
+  }
+
   installCookies(origin: GatewayOrigin, session: NativeSession): void {
     const url: string = origin.serialized();
     const cookies: string[] = [

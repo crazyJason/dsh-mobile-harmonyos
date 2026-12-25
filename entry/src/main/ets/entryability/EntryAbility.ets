@@ -1,11 +1,15 @@
 import { AbilityConstant, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { AppService } from '../service/AppService';
+import { TaskProgressService } from '../service/TaskProgressService';
+import { applyLocale, storedLocale } from '../common/LocalePreference';
+import { installCrashGuard } from '../common/CrashGuard';
 import { Log } from '../common/Log';
 
 export default class EntryAbility extends UIAbility {
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     Log.info('EntryAbility onCreate');
+    AppService.captureWant(want);
     // The UI is dark-only, so system-drawn surfaces (dialogs, toasts, text selection menus) must
     // follow it instead of the device theme; otherwise a light dialog pops over the dark app.
     try {
@@ -15,6 +19,16 @@ export default class EntryAbility extends UIAbility {
     }
     // The page container talks to the network and to ArkWeb, both of which need the ability context.
     AppService.get().attachContext(this.context);
+    applyLocale(this.context, storedLocale(this.context));
+    installCrashGuard(this.context);
+    TaskProgressService.get().init(this.context).catch(() => {
+      Log.warn('task progress settings unavailable');
+    });
+  }
+
+  onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
+    AppService.captureWant(want);
+    AppService.deliverNavigation();
   }
 
   onWindowStageCreate(windowStage: window.WindowStage): void {

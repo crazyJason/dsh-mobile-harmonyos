@@ -34,6 +34,21 @@
         ]
       }
     ],
+    "extensionAbilities": [
+      {
+        "name": "ProgressFormAbility",
+        "srcEntry": "./ets/form/ProgressFormAbility.ets",
+        "description": "$string:widget_task_desc",
+        "type": "form",
+        "exported": false,
+        "metadata": [
+          {
+            "name": "ohos.extension.form",
+            "resource": "$profile:form_config"
+          }
+        ]
+      }
+    ],
     "requestPermissions": [
       {
         "name": "ohos.permission.INTERNET",

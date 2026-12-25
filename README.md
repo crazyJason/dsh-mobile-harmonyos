@@ -49,15 +49,19 @@
 | 已配对设备管理 | 元数据存 `@ohos.data.preferences`，设备凭据存 **Asset Store Kit**，列表、重命名、删除 |
 | 网页浏览 | ArkWeb 容器加载已配对 origin 的 DSH 移动端页面，注入 `dsh_ma_*` 会话 Cookie |
 | 失败分类 | 401/403、409、429、`device_revoked` / `device_expired` / `source_network_untrusted` 等给出可读提示 |
-| 设备端协议自检 | 空列表可运行「协议自检」（**33 项**）：校验 origin 解析/拒绝、`dsh1`/`dsh2` 密钥、配对 URL 与 legacy 片段、同源 vs `wss:` 固定 authority、ASN.1 证书有效期解析、手填地址缺省端口、扫码头分类；用于确认安装的构建与协议文档一致 |
+| 设备端协议自检 | 空列表可运行「协议自检」（**52 项**）：校验 origin 解析/拒绝、`dsh1`/`dsh2` 密钥、配对 URL 与 legacy 片段、同源 vs `wss:` 固定 authority、ASN.1 证书有效期解析、手填地址缺省端口、扫码头分类、同源 `blob:` 子框架、下载真实文件名、任务快照解析与通知指纹、八语言字典、上次文档 URL 策略、任务通知同源路由、远程隧道/局域网后缀分类、崩溃摘要脱敏与原生桥能力声明；用于确认安装的构建与协议文档一致 |
+| 界面语言 | 设置 →「界面语言」支持跟随系统及简体中文、English、Italiano、日本語、한국어、Español、Français、Deutsch；覆盖主页面、错误提示、任务通知与桌面卡片文案（上游 0.8.5 行为） |
+| 最小原生桥（12 项能力） | 页面可经 `window.dshMobileNative` / `window.__DSH_MOBILE_NATIVE__` 调用 `files.save`、`files.share`（192 KiB 分块、8 MiB 上限、系统文件选择器/分享）、`clipboard.write`、`auth.renew`、`notification.notify`、`notification.settings`、`mobile.switch-computer`、`mobile.display-scale.get/set`、`share`、`notification.background.get/set`；仅声明可兑现能力，不虚报不支持的能力（上游 0.8.3/0.8.8 行为） |
+| 任务进度通知 / 实况窗 / 桌面卡片 | 设置 →「任务进度通知」开启后，复用短期 Session 订阅 `/mobile-access/background-events` SSE（`task-progress` 实时事件），并以 15 秒轮询 `GET /mobile-access/tasks` 兜底；有运行中/等待/失败任务时发布常驻通知与 HarmonyOS **实况窗**（LiveViewKit），并向已添加的桌面卡片推送有界摘要。内容指纹排除 `tool`/`step`，避免锁屏重复点亮（上游 0.8.10–0.8.14 行为） |
+| 下载与预览 | 同源 `blob:` 子框架放行（DSH 交互式 HTML 预览）；下载按 `Content-Disposition` → `/api/file?path=` → URL 解析真实文件名，经系统文件选择器保存 |
 | 扫码配对 | 「添加电脑」→「扫一扫二维码」调用**系统扫码界面**（Scan Kit 默认 UI），扫电脑端插件生成的配对二维码；扫到的链接与粘贴的完全等价，走同一个 `interpretPairingInput`。**不申请相机权限**：相机预览在系统进程内（见 [ADR-0006](docs/adr/0006-scan-with-system-scankit-ui.md)） |
 
 **未实现（有意延后或受平台限制）**
 
 | 限制 | 影响 |
 | --- | --- |
-| 无原生桥 `window.dshMobileNative` | 页面按上游支持的“浏览器模式”运行；原生能力相关 UI（原生分享、文件选择等）不可用 |
-| 无推送 | 没有 `mobile-push` 注册，后台任务完成/需要确认时不会收到系统通知 |
+| 原生桥实现 12 项能力 | `files.pick`、`camera.capture`、`clipboard.read` 等涉及相机/剪贴板读取权限的能力未实现；页面按 advertised capabilities 隐藏对应控件 |
+| 无 Web Push / 关闭 App 后的后台任务 | 没有 `mobile-push` 注册与独立后台服务；任务进度 SSE/轮询仅在打开已配对电脑的浏览会话期间运行，退出 App 后实况窗与通知会撤回 |
 | 无 iroh 传输 | 仅支持 HTTPS 直连（局域网 / 自签名 FRP / 公网证书入口），不支持 iroh 点对点通道 |
 | 无原生文件选择器桥接 | Web 页面里触发文件选择时依赖 ArkWeb 默认行为，未做上传/下载策略桥接 |
 | 无应用内更新、无画中画、无后台服务 | 上游 Android 的这些外围功能未移植 |
@@ -70,11 +74,16 @@
 | `PairingTrust.kt`、`PairingScanPolicy.kt` | `protocol/PairingKey.ets` + `protocol/Origin.ets` | 配对 key 解析、`dsh2` 必须带 CA、`preserveRemotePin` 降级保护（已接入 `AppService.pair()`）。LAN/REMOTE 由 `isPrivateNetworkHost` 一条规则判定；上游另有「用户选择的模式 + 隧道厂商后缀」细分（未复刻） |
 | `PairingTrust.kt`、`PinnedTls.kt`（证书部分） | `protocol/CertPin.ets` | DER↔PEM、SHA-256 指纹、配对 CA 校验、服务端证书链校验 |
 | `NativeAuthClient.kt` | `protocol/GatewayHttp.ets` | `discovery` / `ca.cer` / `metadata` / `native-pair` / `native-renew` / `native-probe` |
+| `RemoteHostPolicy.kt` | `protocol/RemoteHost.ets` | 隧道后缀（`.ts.net`/`.cpolar.*`/`.trycloudflare.com`）、局域网 mDNS 后缀与全局可路由 IPv4 分类，供超时档位、列表标签和缺省端口使用 |
+| `TaskProgressWidgetModel.kt`、`TaskProgressForegroundSync.kt`、`TaskIslandPolicy.kt`、`TaskProgressWidgetProvider.kt` | `protocol/TaskProgress.ets` + `service/TaskProgressService.ets` + `service/LiveViewBridge.ets` + `form/ProgressFormAbility.ets` | 任务快照解析、根任务计数、SSE 实时流 + 15 秒轮询与短期 Session 复用、稳定通知指纹、实况窗（LiveViewKit）、被动桌面卡片 |
 | `PinnedTls.kt`（OkHttp / `SSLSocketFactory`） | `protocol/TlsHttp.ets` | 基于 `TLSSocket` 的手写 HTTPS/1.1 客户端，按请求传入固定 CA |
 | `LanDiscovery.kt`、`NsdDiscovery.kt` | `protocol/Discovery.ets` | UDP 广播查询 + DNS-SD 监听 + HTTPS 子网扫描 |
 | `PairedDeviceStore.kt`、`DeviceCredentialStore.kt` | `model/DeviceRecord.ets` + `model/DeviceStore.ets` | 设备记录模型；preferences 存元数据，系统密钥库（Asset Store）存凭据 |
 | `MainActivity.kt`（WebView 外壳） | `pages/`（设备列表、添加设备、ArkWeb 容器） | 页面容器、SSL 错误续接、会话 Cookie 注入 |
 | `NativeBridge.kt`、`NativeBridgePolicy.kt` | **未实现** | 页面检测不到 `window.dshMobileNative`，按浏览器模式运行 |
+| `NativeBridge.kt`（9 项子集） | `service/NativeBridge.ets` + `common/NativeBridgeScript.ets` | 通过 ArkWeb `WebMessagePort` 提供 `window.dshMobileNative` 与 `window.__DSH_MOBILE_NATIVE__`；分块暂存 + 系统 DocumentViewPicker / `ohos.want.action.sendData`，并接通剪贴板写入、续期、通知、切换电脑与页面缩放 |
+| `LocalePreference.kt`、`strings.xml`（八语言） | `common/LocalePreference.ets` + `common/I18n.ets` | 跟随系统 + 八语言，通过 `ApplicationContext.setLanguage` 与 99 键字典覆盖 UI、通知与卡片文案 |
+| `LastDocumentUrlPolicy.kt`、`CrashReporting.kt`、`TaskSessionNavigation.kt` | `protocol/LastDocument.ets`、`common/CrashGuard.ets`、`protocol/SessionRoute.ets` | 仅恢复同源根文档 URL（拒绝凭据查询串）；本地脱敏崩溃摘要；任务通知点击经同源 `/?dsh-session=<base64url>` 路由直达对应会话 |
 | `QrDecoder.kt`、`ScanActivity.kt` | `common/Scanner.ets` | 上游自研扫码页（Camera1 + ZXing，需要相机权限）；本项目调用**系统** Scan Kit 默认界面，扫到后复用同一个解析函数，因此不申请相机权限、不引入第三方依赖（[ADR-0006](docs/adr/0006-scan-with-system-scankit-ui.md)） |
 
 更完整的模块级说明见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
@@ -167,7 +176,7 @@ hdc install -r entry\build\default\outputs\default\entry-default-signed.hap
 
 前置条件：手机开启「开发者模式」与「USB 调试」，并在弹窗中允许该电脑调试；`hdc` 来自 `D:\Programs\Huawei\DevEcoStudio\sdk\default\openharmony\toolchains\hdc.exe`（或 DevEco Studio 自带的 sdk toolchains 目录）。
 
-安装后的冒烟检查：先打开 App，在空设备列表点击「运行协议自检」，**期望 33 项全部通过**；未通过时先不要进入配对流程（见 [docs/TESTING.md](docs/TESTING.md) 的 TC-02）。
+安装后的冒烟检查：先打开 App，在空设备列表点击「运行协议自检」，**期望 52 项全部通过**（2026-11-24 真机基线为 33 项）；未通过时先不要进入配对流程（见 [docs/TESTING.md](docs/TESTING.md) 的 TC-02）。
 
 ## 配对使用流程
 

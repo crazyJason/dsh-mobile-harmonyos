@@ -5,6 +5,7 @@
  * origins or the plugin's fixed one-time pairing URL are accepted, and everything ambiguous is
  * rejected rather than repaired.
  */
+import { isRemoteCandidate } from './RemoteHost';
 
 export const HTTPS_PORT: number = 443;
 export const DEFAULT_GATEWAY_PORT: number = 3443;
@@ -333,6 +334,27 @@ export function isPinnedAuthority(origin: GatewayOrigin, rawCandidate: string): 
   return candidate.host === origin.host && candidatePort === origin.port;
 }
 
+/**
+ * Whether a `blob:` URL belongs to the paired origin (Android 0.8.10 parity).
+ * Same-origin blob documents in subframes are needed by DSH's interactive HTML preview;
+ * `blob:null`, cross-origin, wrong-port and non-HTTPS blobs stay blocked.
+ */
+export function isSameOriginBlob(origin: GatewayOrigin, rawCandidate: string): boolean {
+  const trimmed: string = rawCandidate.trim();
+  if (!trimmed.toLowerCase().startsWith('blob:')) {
+    return false;
+  }
+  const inner: string = trimmed.substring(5);
+  if (!inner.startsWith('https://')) {
+    return false;
+  }
+  const split: SplitUrl | undefined = splitUrl(inner);
+  if (split === undefined || !isSameOrigin(origin, inner)) {
+    return false;
+  }
+  return split.path.length > 0 && split.path.startsWith('/');
+}
+
 /** Returns whether a URL may be handed to an external browser (HTTPS only). */
 export function isExternalHttps(rawCandidate: string): boolean {
   const split: SplitUrl | undefined = splitUrl(rawCandidate);
@@ -361,29 +383,8 @@ function isPrivateIpv6(host: string): boolean {
 
 /** Whether the host is a loopback or private LAN address (used for timeouts and labelling). */
 export function isPrivateNetworkHost(host: string): boolean {
-  if (host === 'localhost') {
-    return true;
-  }
   if (host.indexOf(':') >= 0) {
     return isPrivateIpv6(host);
   }
-  if (!isValidIpv4(host)) {
-    return false;
-  }
-  const parts: string[] = host.split('.');
-  const first: number = Number.parseInt(parts[0], 10);
-  const second: number = Number.parseInt(parts[1], 10);
-  if (first === 127 || first === 10) {
-    return true;
-  }
-  if (first === 192 && second === 168) {
-    return true;
-  }
-  if (first === 172 && second >= 16 && second <= 31) {
-    return true;
-  }
-  if (first === 100 && second >= 64 && second <= 127) {
-    return true;
-  }
-  return false;
+  return !isRemoteCandidate(host);
 }

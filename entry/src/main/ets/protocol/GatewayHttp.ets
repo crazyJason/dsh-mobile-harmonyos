@@ -400,6 +400,37 @@ export class GatewayClient {
     }
     return parseProbe(response, expectedInstanceId);
   }
+
+  /**
+   * Reads the live task-progress snapshot (upstream docs/TASK_PROGRESS_API.md).
+   * Uses the paired short session cookie and the same pinned TLS anchor as every other
+   * control call; a 404 means the desktop plugin is older than task progress.
+   */
+  static async fetchTaskSnapshot(origin: GatewayOrigin, sessionToken: string,
+    pinnedCaDer: Uint8Array | undefined): Promise<string | undefined> {
+    const timeouts: Timeouts = authTimeouts(origin);
+    const headers: Map<string, string> = new Map<string, string>();
+    headers.set('accept', 'application/json');
+    headers.set('cache-control', 'no-cache');
+    headers.set('origin', origin.serialized());
+    headers.set('sec-fetch-site', 'same-origin');
+    headers.set('cookie', `dsh_ma_session=${sessionToken}; __Host-dsh_ma_session=${sessionToken}`);
+    const options: TlsRequestOptions = pinnedCaDer === undefined
+      ? TlsRequestOptions.system(timeouts.total())
+      : TlsRequestOptions.pinned(timeouts.total(), derToPem(pinnedCaDer));
+    const response: TlsResponse = await tlsRequest(origin, 'GET', '/mobile-access/tasks',
+      options, undefined, headers);
+    if (response.status === 404) {
+      return undefined;
+    }
+    if (response.status !== 200) {
+      throwForStatus(response);
+    }
+    if (response.contentType().indexOf('application/json') < 0) {
+      throw invalidResponse();
+    }
+    return response.text();
+  }
 }
 
 /** Converts any thrown value into a classified failure without leaking transport details. */
