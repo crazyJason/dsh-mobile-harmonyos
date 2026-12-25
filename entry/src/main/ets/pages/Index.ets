@@ -12,7 +12,7 @@ import { common } from '@kit.AbilityKit';
 import { Log } from '../common/Log';
 import { Palette, formatRelative } from '../common/Theme';
 import { ScanOutcome, ScanStatus, scanPairingQr } from '../common/Scanner';
-import { DeviceRecord, DeviceStatus } from '../model/DeviceRecord';
+import { AccessMode, DeviceRecord, DeviceStatus } from '../model/DeviceRecord';
 import { AppService, PairingInput, describeFailure, describePairingFailure, interpretPairingInput, toAuthFailure } from '../service/AppService';
 import { PairingTarget } from '../protocol/PairingKey';
 import { GatewayConnection, GatewayOrigin, isPrivateNetworkHost, parseManualAddress, parseOrigin } from '../protocol/Origin';
@@ -551,7 +551,7 @@ struct Index {
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
-          Text(record.displayMode())
+          Text(AppService.tr(record.mode === AccessMode.LAN ? 'mode_lan' : 'mode_remote'))
             .fontSize(10)
             .fontColor(Palette.accent)
             .backgroundColor(Palette.accentSoft)
@@ -637,7 +637,7 @@ struct Index {
       Row({ space: 12 }) {
         this.titleBlock('DSH Mobile', AppService.tr('app_subtitle'))
         Blank()
-        Button('⚙')
+        Button('≡')
           .fontSize(18)
           .width(40)
           .height(40)

@@ -349,7 +349,7 @@ export struct BrowserView {
       }
       .alignItems(HorizontalAlign.Start)
       .layoutWeight(1)
-      Button('⟳')
+      Button('↻')
         .fontSize(17)
         .width(38)
         .height(38)

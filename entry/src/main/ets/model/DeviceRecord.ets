@@ -56,10 +56,6 @@ export class DeviceRecord {
     return this.deviceToken.length > 0 && this.status !== DeviceStatus.REVOKED;
   }
 
-  displayMode(): string {
-    return this.mode === AccessMode.LAN ? '局域网' : '远程';
-  }
-
   copy(): DeviceRecord {
     const clone: DeviceRecord = new DeviceRecord();
     clone.key = this.key;
