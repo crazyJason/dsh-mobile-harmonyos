@@ -10,7 +10,7 @@ import { promptAction } from '@kit.ArkUI';
 import { pasteboard, BusinessError } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
 import { Log } from '../common/Log';
-import { Palette, formatRelative } from '../common/Theme';
+import { Palette } from '../common/Theme';
 import { ScanOutcome, ScanStatus, scanPairingQr } from '../common/Scanner';
 import { AccessMode, DeviceRecord, DeviceStatus } from '../model/DeviceRecord';
 import { AppService, PairingInput, describeFailure, describePairingFailure, interpretPairingInput, toAuthFailure } from '../service/AppService';
@@ -30,8 +30,39 @@ enum ViewName {
   SETTINGS = 'SETTINGS'
 }
 
+/**
+ * A record without a credential cannot be probed or opened: the secret lives in the Asset Store,
+ * which becomes unreadable after a reinstall or a signature change. That is different from a
+ * gateway-side revocation, so it gets its own label and explanation instead of a silent probe skip.
+ */
+function credentialMissing(record: DeviceRecord): boolean {
+  return record.deviceToken.length === 0 && record.status !== DeviceStatus.REVOKED
+    && record.status !== DeviceStatus.EXPIRED;
+}
+
+/** Relative age rendered with the same eight-locale dictionary as the rest of the card. */
+function formatRelativeLocalized(epochMillis: number): string {
+  if (epochMillis <= 0) {
+    return AppService.tr('time_never');
+  }
+  const delta: number = Date.now() - epochMillis;
+  if (delta < 60 * 1000) {
+    return AppService.tr('time_just_now');
+  }
+  if (delta < 60 * 60 * 1000) {
+    return AppService.trFormat('time_minutes_ago', String(Math.floor(delta / (60 * 1000))));
+  }
+  if (delta < 24 * 60 * 60 * 1000) {
+    return AppService.trFormat('time_hours_ago', String(Math.floor(delta / (60 * 60 * 1000))));
+  }
+  return AppService.trFormat('time_days_ago', String(Math.floor(delta / (24 * 60 * 60 * 1000))));
+}
+
 /** Status text for one paired record. */
 function statusLabel(record: DeviceRecord): string {
+  if (credentialMissing(record)) {
+    return AppService.tr('status_needs_pairing');
+  }
   switch (record.status) {
     case DeviceStatus.CHECKING:
       return AppService.tr('status_checking');
@@ -51,6 +82,9 @@ function statusLabel(record: DeviceRecord): string {
 }
 
 function statusColor(record: DeviceRecord): string {
+  if (credentialMissing(record)) {
+    return Palette.warning;
+  }
   switch (record.status) {
     case DeviceStatus.REACHABLE:
       return Palette.success;
@@ -234,43 +268,67 @@ struct Index {
           .fontColor(Palette.textPrimary)
           .layoutWeight(1)
       }
-      Row() {
-        Text(AppService.tr(TaskProgressService.get().isEnabled() ? 'task_notify_on' : 'task_notify_off'))
-          .fontSize(15)
-          .fontColor(Palette.textPrimary)
-        Blank()
-        Text(AppService.tr(TaskProgressService.get().isEnabled() ? 'disable_task_notify' : 'enable_task_notify'))
-          .fontSize(12)
-          .fontColor(Palette.accent)
-      }
-      .width('100%')
-      .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-      .backgroundColor(Palette.surface)
-      .borderRadius(12)
-      .onClick(() => this.toggleTaskNotifications())
-      Text(AppService.tr('interface_language'))
-        .fontSize(13)
-        .fontColor(Palette.textMuted)
-        .width('100%')
-        .margin({ top: 8 })
-      ForEach(SUPPORTED_LOCALES, (locale: string) => {
-        Row() {
-          Text(this.localeLabel(locale))
-            .fontSize(15)
-            .fontColor(Palette.textPrimary)
-          Blank()
-          if (storedLocale(AppService.get().abilityContext()) === locale) {
-            Text(AppService.tr('selected'))
+      Scroll() {
+        Column({ space: 10 }) {
+          Row() {
+            Text(AppService.tr(TaskProgressService.get().isEnabled() ? 'task_notify_on' : 'task_notify_off'))
+              .fontSize(15)
+              .fontColor(Palette.textPrimary)
+            Blank()
+            Text(AppService.tr(TaskProgressService.get().isEnabled() ? 'disable_task_notify' : 'enable_task_notify'))
               .fontSize(12)
               .fontColor(Palette.accent)
           }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+          .backgroundColor(Palette.surface)
+          .borderRadius(12)
+          .onClick(() => this.toggleTaskNotifications())
+          Text(AppService.tr('interface_language'))
+            .fontSize(13)
+            .fontColor(Palette.textMuted)
+            .width('100%')
+            .margin({ top: 8 })
+          ForEach(SUPPORTED_LOCALES, (locale: string) => {
+            Row() {
+              Text(this.localeLabel(locale))
+                .fontSize(15)
+                .fontColor(Palette.textPrimary)
+              Blank()
+              if (storedLocale(AppService.get().abilityContext()) === locale) {
+                Text(AppService.tr('selected'))
+                  .fontSize(12)
+                  .fontColor(Palette.accent)
+              }
+            }
+            .width('100%')
+            .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+            .backgroundColor(Palette.surface)
+            .borderRadius(12)
+            .onClick(() => this.selectLocale(locale))
+          }, (locale: string) => locale)
+          // The empty state is not the only place a user may need the protocol self-check: after a
+          // pairing exists (or after a reinstall) it must stay reachable without deleting records.
+          Row() {
+            Text(AppService.tr('self_check'))
+              .fontSize(15)
+              .fontColor(Palette.textPrimary)
+            Blank()
+            Text('›')
+              .fontSize(20)
+              .fontColor(Palette.textMuted)
+          }
+          .width('100%')
+          .padding({ left: 14, right: 14, top: 12, bottom: 12 })
+          .backgroundColor(Palette.surface)
+          .borderRadius(12)
+          .onClick(() => this.showSelfCheck())
         }
         .width('100%')
-        .padding({ left: 14, right: 14, top: 12, bottom: 12 })
-        .backgroundColor(Palette.surface)
-        .borderRadius(12)
-        .onClick(() => this.selectLocale(locale))
-      }, (locale: string) => locale)
+      }
+      .layoutWeight(1)
+      .scrollBar(BarState.Off)
+      .align(Alignment.Top)
     }
     .width('100%')
     .height('100%')
@@ -433,11 +491,15 @@ struct Index {
   }
 
   private openDevice(record: DeviceRecord): void {
-    if (record.status === DeviceStatus.REVOKED || record.status === DeviceStatus.EXPIRED
-      || record.deviceToken.length === 0) {
+    if (record.status === DeviceStatus.REVOKED || record.status === DeviceStatus.EXPIRED) {
       // dsh-mobile deletes a revoked device, so the last probe reports EXPIRED rather than REVOKED;
       // both mean this credential no longer works and both need a fresh pairing.
       this.toast(AppService.tr('pair_untrusted'));
+      return;
+    }
+    if (record.deviceToken.length === 0) {
+      // The local secret is gone (reinstall or signature change), not a gateway-side revocation.
+      this.toast(AppService.tr('pair_credential_lost'));
       return;
     }
     this.activeDevice = record;
@@ -459,6 +521,7 @@ struct Index {
       title: record.name,
       buttons: [
         { text: AppService.tr('action_probe'), color: Palette.textPrimary },
+        { text: AppService.tr('copy_link'), color: Palette.textPrimary },
         { text: AppService.tr('rename'), color: Palette.textPrimary },
         { text: AppService.tr('action_delete'), color: Palette.danger }
       ]
@@ -466,15 +529,32 @@ struct Index {
       if (result.index === 0) {
         this.probeOnce(record);
       } else if (result.index === 1) {
+        this.copyDeviceLink(record);
+      } else if (result.index === 2) {
         this.renameTarget = record;
         this.renameValue = record.name;
         this.showRenameSheet = true;
-      } else if (result.index === 2) {
+      } else if (result.index === 3) {
         this.confirmDelete(record);
       }
     }).catch((error: BusinessError) => {
       Log.warn('action menu dismissed');
     });
+  }
+
+  /**
+   * Copies the origin a browser would open for this computer. The canonical origin never carries
+   * page state or credentials, so the clipboard only ever receives https://host[:port]/.
+   */
+  private copyDeviceLink(record: DeviceRecord): void {
+    try {
+      const link: string = record.origin().serialized() + '/';
+      const data: pasteboard.PasteData = pasteboard.createPlainTextData(link);
+      pasteboard.getSystemPasteboard().setPasteData(data);
+      this.toast(AppService.tr('link_copied'));
+    } catch (error) {
+      this.toast(AppService.tr('link_copy_failed'));
+    }
   }
 
   private confirmDelete(record: DeviceRecord): void {
@@ -535,8 +615,13 @@ struct Index {
       Text(subtitle)
         .fontSize(12)
         .fontColor(Palette.textSecondary)
+        // Longer locales must not push the header buttons off-screen: let the block take the
+        // leftover width and ellipsize the subtitle instead.
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
     }
     .alignItems(HorizontalAlign.Start)
+    .layoutWeight(1)
   }
 
   @Builder
@@ -572,7 +657,7 @@ struct Index {
           Text(statusLabel(record))
             .fontSize(12)
             .fontColor(statusColor(record))
-          Text(`· ${formatRelative(record.lastConnectedAt)}`)
+          Text(`· ${formatRelativeLocalized(record.lastConnectedAt)}`)
             .fontSize(12)
             .fontColor(Palette.textMuted)
         }
@@ -636,7 +721,6 @@ struct Index {
     Column() {
       Row({ space: 12 }) {
         this.titleBlock('DSH Mobile', AppService.tr('app_subtitle'))
-        Blank()
         Button('≡')
           .fontSize(18)
           .width(40)
@@ -747,7 +831,6 @@ struct Index {
             this.view = ViewName.LIST;
           })
         this.titleBlock(AppService.tr('add_device'), AppService.tr('add_subtitle'))
-        Blank()
       }
       .width('100%')
       .padding({ left: 20, right: 20, top: 18, bottom: 12 })
@@ -792,14 +875,27 @@ struct Index {
                 .borderRadius(10)
                 .enabled(!this.scanQrBusy && !this.busy)
                 .onClick(() => this.scanPairingCode())
-              Button(AppService.tr('paste_clipboard'))
-                .fontSize(13)
-                .height(36)
-                .layoutWeight(1)
-                .backgroundColor(Palette.surfaceRaised)
-                .fontColor(Palette.textPrimary)
-                .borderRadius(10)
-                .onClick(() => this.readClipboard())
+              // READ_PASTEBOARD is a system_basic user_grant permission a normal app cannot obtain;
+              // the system PasteButton grants a temporary clipboard read after the user taps it.
+              Row() {
+                PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE })
+                  .fontSize(13)
+                  .height(36)
+                  .width('100%')
+                  .backgroundColor(Palette.surfaceRaised)
+                  .fontColor(Palette.textPrimary)
+                  .borderRadius(10)
+                  .onClick((event: ClickEvent, result: PasteButtonOnClickResult) => {
+                    if (result === PasteButtonOnClickResult.SUCCESS) {
+                      this.readClipboard();
+                    } else {
+                      this.toast(AppService.tr('clip_failed'));
+                    }
+                  })
+              }
+              .layoutWeight(1)
+              .height(36)
+              .alignItems(VerticalAlign.Center)
             }
             .width('100%')
           }

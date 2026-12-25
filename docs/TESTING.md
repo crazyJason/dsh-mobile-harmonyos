@@ -776,16 +776,33 @@ D-05 就是靠这三条日志在真机上一轮定位的。
 
 **签名与凭据的重要结论**：`devecocli signature generate` 每次都会重新生成 p12/csr/证书；HarmonyOS Asset Store 的凭据与签名证书绑定，换签名重装后旧 `deviceToken` 不可读，设备列表元数据仍在但 `isConnectable()` 为 false、状态停在「未检测」。两轮对照（重新配对 → Reachable；再换签名重装 → Not checked）已证实该因果。因此**不要在同一台真机上反复重新生成签名**；确需重签时必须重新配对。
 
+### 11.9 2026-12-25 第七轮：重装后的真机回归与体验修复（Mate 60 Pro+）
+
+为验证干净安装路径，本轮先卸载旧构建（签名指纹 `5AC760…`），再安装用 11-24 签名材料构建的新 HAP（`BF8EC0…`）；本机配对清空后，用新的「家」远程入口链接（`https://dsh-home.mcqx.pet:8443/mobile-access/pair#...`，不记录 token）重新配对，再逐项验证本轮修复：
+
+| 项 | 结果 | 证据与说明 |
+| --- | --- | --- |
+| TC-02 | PASS | 空列表「运行协议自检」弹窗「协议自检通过 · 52 项检查全部通过」 |
+| 重配对（家 / 远程） | PASS | 粘贴完整配对链接 → 列表出现 `dsh-home.mcqx.pet`，`远程` / `可达 · 刚刚`；点开后 DSH 首页正常加载（`Loading plugins…` 后进入「探索未至之境」） |
+| 同签名覆盖安装 | PASS | 后续 `hdc install -r` 同一签名的新构建，凭据保持有效：仍可达，可打开并加载 DSH 页面 |
+| TC-36 补充 | PASS | 切 English 后卡片显示 `Remote / Reachable / · 4 min ago`（相对时间已本地化）；副标题过长改为单行省略号，右上 `≡` / `+` 不再被挤出屏幕；设置页的 `Run protocol self-check` 弹窗为英文 |
+| 复制链接 | PASS | 长按设备 → 新增「复制链接」→ toast「已复制链接」→ 用系统粘贴控件回填 `https://dsh-home.mcqx.pet:8443/`（链接不含凭据） |
+| 剪贴板粘贴 | PASS（修复） | 原自定义「从剪贴板粘贴」在 HarmonyOS 7 报 `clipboard read unavailable`（`READ_PASTEBOARD permission denied`，system_basic 受限权限）。改用系统 `PasteButton` 安全控件：点击后临时授权读取，回填链接并 toast「已从剪贴板粘贴」 |
+| 设置 → 协议自检 | PASS | 新增常驻入口（设置列表底部，无需空列表）；中英文下均可运行并 52 项全过；设置页改为可滚动，小屏不会截掉入口 |
+| 凭据缺失状态 | 代码完成，未单独复现 | `deviceToken` 为空（重装或换签名后）与电脑端撤销分开显示：卡片「需重新配对」、点击提示与「电脑端已移除」区分。本轮重新配对后已没有缺凭据记录可测 |
+
+附带改动：i18n 新增相对时间 5 键（`time_never` / `time_just_now` / `time_minutes_ago` / `time_hours_ago` / `time_days_ago`）、`copy_link` / `link_copied` / `link_copy_failed`、`status_needs_pairing` / `pair_credential_lost`，八语言补齐（52 项自检中的「八种界面语言字典完整」通过）；LiveView 标题与计数文本改用 `AppService.tr` / `trFormat` 与新键 `task_live_ended`（设备无 PROGRESS 权限，仅编译验证）。旧的 `家（局域网）` / `家` / `公司` 记录随重装清空，公司待去公司后重新配对。
+
 ## 12. 真机待复测清单（协议/安全改动）
 
 本轮追平安卓 0.8.14 涉及协议、TLS、通知、权限与原生桥改动。模拟器已完成构建、安装、自检与桩网关端到端验证；插上真机后按以下顺序复测，并在提交信息中列出实际执行的 TC 编号：
 
 | 顺序 | TC | 真机侧重点 | 2026-12-25 状态 |
 | --- | --- | --- | --- |
-| 1 | TC-01、TC-02 | 首次安装/启动、空列表「运行协议自检」应为 **52 项全过** | TC-01 PASS；TC-02 待清数据跑空列表自检 |
+| 1 | TC-01、TC-02 | 首次安装/启动、空列表「运行协议自检」应为 **52 项全过** | TC-01 PASS；TC-02 PASS（§11.9 重装后 52 项全过） |
 | 2 | TC-04、TC-32、TC-33、TC-34 | 真实局域网/远程配对、系统 Scan Kit 扫码 UI（无相机权限弹窗）、取消路径；确认日志无链接原文或 token | TC-04 远程粘贴 PASS；扫码三项待复测 |
 | 3 | TC-19、TC-20、TC-22、TC-23 | 真实 DSH 页面浏览、自签 CA 的 SSL 续接、会话续期、删除记录后 Cookie 清理 | TC-19/20 PASS；TC-22/23 待复测 |
 | 4 | TC-35 | 厂商通知权限、锁屏/状态栏实况窗（LiveViewKit 授权）与桌面卡片更新 | 常驻通知 PASS；实况窗因无 PROGRESS 权限按设计降级 |
-| 5 | TC-36、TC-37 | 界面语言切换（简体中文 ↔ 日本語 ↔ 跟随系统）；真实 DSH 页面 `files.save.finish` 文件选择器与 `files.share.finish` 分享面板 | TC-36 PASS（并修复标签与图标字形）；TC-37 待复测 |
+| 5 | TC-36、TC-37 | 界面语言切换（简体中文 ↔ 日本語 ↔ 跟随系统）；真实 DSH 页面 `files.save.finish` 文件选择器与 `files.share.finish` 分享面板 | TC-36 PASS（另修相对时间本地化、英文顶栏溢出 §11.9）；TC-37 待复测 |
 | 6 | TC-38、TC-39、TC-40 | 返回后台保留 WebView 状态、崩溃摘要脱敏、点击任务通知直达对应会话 | TC-38/40 PASS；TC-39 待复测 |
 | 7 | TC-16B、TC-18B | 远程公网证书入口与已固定 CA 的远程降级保护（如有对应测试环境） | 待复测 |

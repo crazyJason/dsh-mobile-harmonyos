@@ -9,6 +9,7 @@ import { wantAgent } from '@kit.AbilityKit';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Log } from '../common/Log';
 import { TaskCounts } from '../protocol/TaskProgress';
+import { AppService } from './AppService';
 
 const LIVE_VIEW_ID: number = 0x0D5B02;
 let disabled: boolean = false;
@@ -63,8 +64,10 @@ export async function updateTaskLiveView(counts: TaskCounts, title: string): Pro
       isMute: true,
       liveViewData: {
         primary: {
-          title: 'DSH 任务',
-          content: [{ text: `进行中 ${counts.running} · 等待 ${counts.waiting} · 失败 ${counts.failed} · 已完成 ${counts.completed}` }],
+          title: AppService.tr('task_title'),
+          content: [{ text: AppService.trFormat('task_summary', String(counts.running),
+            String(counts.waiting), String(counts.failed)) + ' · ' +
+            AppService.trFormat('task_completed_label', String(counts.completed)) }],
           clickAction: await getTapAgent(),
           layoutData: {
             layoutType: liveViewManager.LayoutType.LAYOUT_TYPE_PROGRESS,
@@ -103,8 +106,8 @@ export function clearTaskLiveView(): void {
     sequence: ++sequence,
     liveViewData: {
       primary: {
-        title: 'DSH 任务',
-        content: [{ text: '已结束' }],
+        title: AppService.tr('task_title'),
+        content: [{ text: AppService.tr('task_live_ended') }],
         clickAction: tapAgent,
         layoutData: { layoutType: liveViewManager.LayoutType.LAYOUT_TYPE_PROGRESS, progress: 100, nodeIcons: ['live_view_icon.png', 'live_view_icon.png'] }
       },
@@ -112,7 +115,7 @@ export function clearTaskLiveView(): void {
         type: liveViewManager.CapsuleType.CAPSULE_TYPE_TEXT,
         status: -1,
         title: 'DSH',
-        content: '已结束',
+        content: AppService.tr('task_live_ended'),
         icon: 'live_view_icon.png', backgroundColor: '#FF141B28', isContentDisplayed: true,
         tailIcon: 'live_view_icon.png', isTailIconDisplayed: false
       }

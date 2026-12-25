@@ -46,10 +46,10 @@
 | 原生配对 | `POST /mobile-access/auth/native-pair`，拿到 `deviceToken` / `sessionToken` / `csrfToken` |
 | 会话续期与探活 | `native-renew`、`native-probe`，用于恢复连接与判断设备是否被吊销 |
 | 局域网发现 | UDP 广播 + DNS-SD（`_dsh-mobile._tcp`）+ HTTPS 子网扫描兜底 |
-| 已配对设备管理 | 元数据存 `@ohos.data.preferences`，设备凭据存 **Asset Store Kit**，列表、重命名、删除 |
+| 已配对设备管理 | 元数据存 `@ohos.data.preferences`，设备凭据存 **Asset Store Kit**，列表、重命名、删除、立即检测、复制链接（`https://host[:port]/`） |
 | 网页浏览 | ArkWeb 容器加载已配对 origin 的 DSH 移动端页面，注入 `dsh_ma_*` 会话 Cookie |
 | 失败分类 | 401/403、409、429、`device_revoked` / `device_expired` / `source_network_untrusted` 等给出可读提示 |
-| 设备端协议自检 | 空列表可运行「协议自检」（**52 项**）：校验 origin 解析/拒绝、`dsh1`/`dsh2` 密钥、配对 URL 与 legacy 片段、同源 vs `wss:` 固定 authority、ASN.1 证书有效期解析、手填地址缺省端口、扫码头分类、同源 `blob:` 子框架、下载真实文件名、任务快照解析与通知指纹、八语言字典、上次文档 URL 策略、任务通知同源路由、远程隧道/局域网后缀分类、崩溃摘要脱敏与原生桥能力声明；用于确认安装的构建与协议文档一致 |
+| 设备端协议自检 | 空列表与设置页均可运行「协议自检」（**52 项**）：校验 origin 解析/拒绝、`dsh1`/`dsh2` 密钥、配对 URL 与 legacy 片段、同源 vs `wss:` 固定 authority、ASN.1 证书有效期解析、手填地址缺省端口、扫码头分类、同源 `blob:` 子框架、下载真实文件名、任务快照解析与通知指纹、八语言字典、上次文档 URL 策略、任务通知同源路由、远程隧道/局域网后缀分类、崩溃摘要脱敏与原生桥能力声明；用于确认安装的构建与协议文档一致 |
 | 界面语言 | 设置 →「界面语言」支持跟随系统及简体中文、English、Italiano、日本語、한국어、Español、Français、Deutsch；覆盖主页面、错误提示、任务通知与桌面卡片文案（上游 0.8.5 行为） |
 | 最小原生桥（12 项能力） | 页面可经 `window.dshMobileNative` / `window.__DSH_MOBILE_NATIVE__` 调用 `files.save`、`files.share`（192 KiB 分块、8 MiB 上限、系统文件选择器/分享）、`clipboard.write`、`auth.renew`、`notification.notify`、`notification.settings`、`mobile.switch-computer`、`mobile.display-scale.get/set`、`share`、`notification.background.get/set`；仅声明可兑现能力，不虚报不支持的能力（上游 0.8.3/0.8.8 行为） |
 | 任务进度通知 / 实况窗 / 桌面卡片 | 设置 →「任务进度通知」开启后，复用短期 Session 订阅 `/mobile-access/background-events` SSE（`task-progress` 实时事件），并以 15 秒轮询 `GET /mobile-access/tasks` 兜底；有运行中/等待/失败任务时发布常驻通知与 HarmonyOS **实况窗**（LiveViewKit），并向已添加的桌面卡片推送有界摘要。内容指纹排除 `tool`/`step`，避免锁屏重复点亮（上游 0.8.10–0.8.14 行为） |
