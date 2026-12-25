@@ -814,9 +814,12 @@ D-05 就是靠这三条日志在真机上一轮定位的。
 | TC-37B `files.pick` | PASS | 系统 DocumentViewPicker（`accept:['text/plain']` → 后缀筛选）→ 选下载目录的 28 B 文本 → `PICK_OK:dsh-pick-test.txt|text/plain|28|dsh pick file 2026-12-25 OK` |
 | TC-37B `camera.capture` | PASS | 系统 CameraPicker（模块未申请 CAMERA 权限）→ 拍照 → 确认 → `CAM_OK:dsh-camera-…jpg|image/jpeg|2940015|JPEG` |
 | TC-37B 取消路径 | PASS | `files.pick` 选择器按返回 → 页面 `ERR:pick:cancelled` |
-| TC-32 前半 / TC-34 复验 | PASS | 同构建点「扫一扫二维码」→ 系统「扫描二维码」界面（安全访问相机 / 轻触照亮 / 图库）；按返回回添加页，无错误文案，hilog 仅 `scan cancelled by the user`（本轮未扫真实二维码） |
+| TC-32 前半 / TC-34 复验 | PASS | 同构建点「扫一扫二维码」→ 系统「扫描二维码」界面（安全访问相机 / 轻触照亮 / 图库）；按返回回添加页，无错误文案，hilog 仅 `scan cancelled by the user` |
+| TC-32 自签 dsh2 二维码扫码（当晚补验） | PASS | 把 `https://127.0.0.1:13443/mobile-access/pair#key=dsh2.<64hex>.<43>` 生成 900×900 PNG 并在电脑 Chrome 窗口最大化显示 → 手机扫码界面摄像头识别 → Toast「已识别配对二维码」→「正在验证电脑身份并配对…」→ 桩收到 `GET /mobile-access/ca.cer` → `POST /mobile-access/auth/native-pair` → `native-probe` → 列表出现「127.0.0.1 · 局域网 · 可达 · 刚刚」；验证后删记录、清二维码图片、移除 rport 并停桩 |
 
 验证后已删除桩设备记录（原有 `dsh-home` / `WIN-BKEH04GKOHB` 两条配对保留）、删掉推送的测试文件、移除 hdc rport 并停桩。
+
+补验时也试过扫码界面的「图库」入口：把二维码 PNG 推到 `Pictures` / `DCIM/Camera`，但媒体库未索引（`mediatool query` find 0，重启后仍未入），最终改用摄像头识别电脑屏幕上的二维码；重启后 hdc 一度 Offline，重新插线并重新允许 USB 调试后恢复。
 
 ## 12. 真机待复测清单（协议/安全改动）
 
@@ -832,4 +835,4 @@ D-05 就是靠这三条日志在真机上一轮定位的。
 | 6 | TC-38、TC-39、TC-40 | 返回后台保留 WebView 状态、崩溃摘要脱敏、点击任务通知直达对应会话 | TC-38/40 PASS；TC-39 待复测 |
 | 7 | TC-16B、TC-18B | 远程公网证书入口与已固定 CA 的远程降级保护（如有对应测试环境） | 待复测 |
 
-**第八轮补充（§11.10）**：原生桥扩至 15 项并真机桥接桩验证 PASS（`CAPS:15`、`clipboard.read`、`files.pick`、`camera.capture`、取消路径）；同构建再次确认 TC-32 前半（扫码界面可拉起）与 TC-34（取消无错误文案）。仍未覆盖：真实二维码扫码（TC-32/33）、TC-22/23、TC-37 的真实 DSH 页 `files.save`/`files.share` finish、TC-39 与 TC-13/15/16/17/18B。
+**第八轮补充（§11.10）**：原生桥扩至 15 项并真机桥接桩验证 PASS（`CAPS:15`、`clipboard.read`、`files.pick`、`camera.capture`、取消路径）；同构建再次确认 TC-32 前半（扫码界面可拉起）与 TC-34（取消无错误文案）；当晚补验 TC-32 自签 dsh2 二维码扫码配对 PASS（§11.10）。仍未覆盖：TC-33（远程通道扫码）、TC-22/23、TC-37 的真实 DSH 页 `files.save`/`files.share` finish、TC-39 与 TC-13/15/16/17/18B。
