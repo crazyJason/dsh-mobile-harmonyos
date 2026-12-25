@@ -65,7 +65,7 @@ pwsh -File scripts/verify.ps1 -SkipBuild
 - **同一个工作区同一时间只允许一个 agent 写入。** 并行任务请用 `git worktree add` 开独立目录，不要共用。
 - 提交时只 `git add` 你自己创建或改动的文件。**工作区里别人的未提交改动，既不要提交，也不要用 `git stash`/`checkout` 清掉**——那会直接丢掉别人的工作。
 
-## 5. 当前状态与风险（2026-11）
+## 5. 当前状态与风险（2026-11 记录 + 2026-12-25 进度）
 
 | 项 | 状态 |
 | --- | --- |
@@ -79,10 +79,18 @@ pwsh -File scripts/verify.ps1 -SkipBuild
 | 已知安全缺口 | **远程降级保护已接线**（`preserveRemotePin` 于 2026-11-24 接入 `AppService.pair()`，由设备端自检 4 条覆盖；TC-18B 端到端仍需一台**已固定 CA 的自签远程入口**（`dsh2`/FRP），快速隧道公网证书入口不满足该前置）。其余已知限制（Cookie 残留、无原生桥、无推送等）见 [ARCHITECTURE §15](docs/ARCHITECTURE.md#15-已知缺口与后续工作) |
 | 依赖 | 无第三方 ohpm 依赖，不需要联网 `ohpm install` |
 
-**日志与签名的两条真机结论（都踩过）**：
+### 2026-12-25 进度（`dev/android-0.8.14-parity`）
+
+- **代码**：已追平上游 Android 0.8.14 / 插件 0.9.19（任务进度 SSE + 15s 轮询、常驻通知、实况窗、桌面卡片、八语言、12 项原生桥、RemoteHost、崩溃摘要等，见 `54315a0`）；设备端自检扩展至 **52 项**；`scripts/verify.ps1` **73 项全过**。
+- **真机验收**（HUAWEI Mate 60 Pro+ / HarmonyOS 7，见 `docs/TESTING.md` §11.8）：TC-01、TC-04（远程粘贴配对）、TC-19、TC-20、TC-35（SSE + 常驻通知）、TC-36、TC-38、TC-40 PASS；TC-14 的 HTTP 429 限流与恢复已复现。实况窗因设备未获华为 PROGRESS 场景权限（`1003500005`）按设计降级为普通通知。真机暴露并修复两处界面缺陷（设备卡片语言标签硬编码中文、`⚙`/`⟳` 字形异常，见 `9486ee0`）。
+- **本机构建路径**：DevEco Studio 26.0 安装在 `D:\Programs\DevEco Studio`，`scripts/build.ps1` / `install.ps1` 的默认候选路径未包含它，运行时需设 `DEVECO_STUDIO_HOME`；`pwsh` 未加入 PATH，在 PowerShell 中直接 `& ./scripts/verify.ps1` 即可。
+- **待复测**：TC-02（52 项自检，入口仅在空列表，跑它需清掉现有配对数据）、TC-32/33/34（扫码 UI）、TC-37（真实文件选择器/分享面板）、TC-39（崩溃摘要）、TC-13/15/16/17/18B。按 `docs/TESTING.md` §12 顺序继续；功能缺口见 [ARCHITECTURE §15](docs/ARCHITECTURE.md#15-已知缺口与后续工作)。
+
+**日志与签名的三条真机结论（都踩过）**：
 
 - ability 层也必须走 `common/Log.ets`（domain `0x0D5B`）；用 `hilog.info(0x0000, ...)` 在 HarmonyOS 7 上**一条都收不到**。`verify.ps1` 会拦直接调用 `hilog` 的文件。
 - DevEco「自动生成签名」会**就地改写** `build-profile.json5`，写入本机绝对路径和加密口令。提交前必须 `git checkout -- build-profile.json5`；`verify.ps1` 会在静态校验阶段拦下带 `signingConfigs` 的版本。
+- `devecocli signature generate` 每次调用都会重新生成 p12/csr/证书；HarmonyOS Asset Store 的 `deviceToken` 与签名证书绑定，换签名重装后旧凭据不可读、设备停在「未检测」（探活 401）。同一台真机不要反复重签；重签后必须重新配对。
 
 **因此：任何涉及协议、证书、网络、权限的改动，都必须在该提交里写明「哪些 TC 用例需要人工复测」。** 没有这条说明的协议层改动视为未完成。
 
