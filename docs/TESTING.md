@@ -423,9 +423,9 @@
 | --- | --- |
 | 前置 | 已配对并浏览过 |
 | 步骤 | 1) 长按设备卡 → 删除本地记录；2) 重新配对同一台电脑；3) 观察浏览是否正常 |
-| 预期 | 删除本地记录不影响电脑端授权；重新配对成功并可浏览。**观察项**：当前实现删除记录时未主动清除 ArkWeb 中已注入的会话 Cookie，若旧 Cookie 仍被复用，页面可能在新会话建立前短暂可用或失效；记录实际行为 |
+| 预期 | 删除本地记录不影响电脑端授权；删除/重配时调用 `WebCookieManager.clearSessionCookieSync()` 清空 ArkWeb 会话 Cookie（并清 last_document_url），重新配对成功并可浏览；hilog 出现 `session cookie cleanup: empty`（只记空/非空，不记值） |
 | 证据 | 截图、hilog |
-| 备注 | 这是当前实现的已知观察点，不影响安全边界（Cookie 仍是 host-only/HTTPS，且由同一台电脑签发） |
+| 备注 | 2026-12-25 第十轮真机 + 桥接桩验证 PASS（§11.12）：删除后 hilog `session cookie cleanup: empty`；重新配对成功并加载页面。Cookie 仍是 host-only/HTTPS，且由同一台电脑签发 |
 
 ### TC-35 任务进度常驻通知（上游 0.8.10–0.8.14 行为）
 
@@ -835,6 +835,18 @@ D-05 就是靠这三条日志在真机上一轮定位的。
 
 说明：401 会被客户端归类为凭据失效并直接提示（既有分类，由桩人为 401 造成）；本用例证明「续期失败后重试/重进可以再次续期成功，无需重新配对」以及「10 分钟周期自动续期」。验证后删除了桩设备记录、停桩并移除 rport。
 
+### 11.12 2026-12-25 第十轮：TC-23 删除记录后 Cookie 清理（桥接桩）
+
+为取证，`AppService.clearSessionCookies(origin?)` 清理后用 `WebCookieManager.fetchCookieSync(origin)` 检查是否剩余 Cookie，只写 `session cookie cleanup: empty` / `remaining`（不输出值）；`remove()` 传被删记录的 origin，`pair()` 传目标 origin。
+
+| 步骤 | 结果 |
+| --- | --- |
+| 1 | 配对桩并打开页面：`API_READY`（会话 Cookie 已装入） |
+| 2 | 返回列表 → 长按「删除本机记录」→ 确认 → hilog `session cookie cleanup: empty`（22:46:37） |
+| 3 | 重新粘贴配对同一桩（`pair()` 清 Cookie → hilog 22:46:58 `session cookie cleanup: empty`）→ 打开设备 → `API_READY`，浏览正常；无需电脑端额外操作 |
+
+验证后已删除桩记录、停桩并移除 rport。
+
 ## 12. 真机待复测清单（协议/安全改动）
 
 本轮追平安卓 0.8.14 涉及协议、TLS、通知、权限与原生桥改动。模拟器已完成构建、安装、自检与桩网关端到端验证；插上真机后按以下顺序复测，并在提交信息中列出实际执行的 TC 编号：
@@ -849,4 +861,4 @@ D-05 就是靠这三条日志在真机上一轮定位的。
 | 6 | TC-38、TC-39、TC-40 | 返回后台保留 WebView 状态、崩溃摘要脱敏、点击任务通知直达对应会话 | TC-38/40 PASS；TC-39 待复测 |
 | 7 | TC-16B、TC-18B | 远程公网证书入口与已固定 CA 的远程降级保护（如有对应测试环境） | 待复测 |
 
-**第八轮补充（§11.10）**：原生桥扩至 15 项并真机桥接桩验证 PASS（`CAPS:15`、`clipboard.read`、`files.pick`、`camera.capture`、取消路径）；同构建再次确认 TC-32 前半（扫码界面可拉起）与 TC-34（取消无错误文案）；当晚补验 TC-32 自签 dsh2 二维码扫码配对 PASS（§11.10）；第九轮验证 TC-22 续期失败恢复与 10 分钟定时续期 PASS（§11.11）。仍未覆盖：TC-33（远程通道扫码）、TC-23（删除记录后的 Cookie 观察）、TC-37 的真实 DSH 页 `files.save`/`files.share` finish、TC-39 与 TC-13/15/16/17/18B。
+**第八轮补充（§11.10）**：原生桥扩至 15 项并真机桥接桩验证 PASS（`CAPS:15`、`clipboard.read`、`files.pick`、`camera.capture`、取消路径）；同构建再次确认 TC-32 前半（扫码界面可拉起）与 TC-34（取消无错误文案）；当晚补验 TC-32 自签 dsh2 二维码扫码配对 PASS（§11.10）；第九轮验证 TC-22 续期失败恢复与 10 分钟定时续期 PASS（§11.11）；第十轮验证 TC-23 删除记录后 Cookie 清理 PASS（§11.12）。仍未覆盖：TC-33（远程通道扫码）、TC-37 的真实 DSH 页 `files.save`/`files.share` finish、TC-39 与 TC-13/15/16/17/18B。

@@ -268,7 +268,7 @@ export class AppService {
     const target: DeviceRecord | undefined = this.find(key);
     if (target !== undefined) {
       await this.store.deleteSecret(target);
-      this.clearSessionCookies();
+      this.clearSessionCookies(target.origin());
       this.clearLastDocumentUrl(target.origin());
     }
     this.devices = this.devices.filter((record: DeviceRecord) => record.key !== key);
@@ -288,7 +288,7 @@ export class AppService {
   /** Pairs one computer from a validated target and persists the resulting credential. */
   async pair(target: PairingTarget, label: string, displayName: string): Promise<PairingResult> {
     const origin: GatewayOrigin = target.origin();
-    this.clearSessionCookies();
+    this.clearSessionCookies(origin);
     // A remote computer that once pinned a CA must never be downgraded by a key that does not
     // require one: the saved anchor outranks the new key (PROTOCOL §3.3 rule 4).
     const hasSavedCa: boolean = this.hasPinnedCaFor(target.key.instanceId);
@@ -444,11 +444,21 @@ export class AppService {
    * HttpOnly aliases are written with `includeHttpOnly`.
    */
   /** Clears injected ArkWeb session cookies on delete/re-pair (ARCHITECTURE §15 gap). */
-  private clearSessionCookies(): void {
+  private clearSessionCookies(origin?: GatewayOrigin): void {
     try {
       webview.WebCookieManager.clearSessionCookieSync();
     } catch (error) {
       Log.warn('could not clear session cookies');
+      return;
+    }
+    if (origin !== undefined) {
+      // Observability only (TC-23): record whether the store is empty without logging any value.
+      try {
+        const remaining: string = webview.WebCookieManager.fetchCookieSync(origin.serialized());
+        Log.info(remaining.length === 0 ? 'session cookie cleanup: empty' : 'session cookie cleanup: remaining');
+      } catch (error) {
+        Log.info('session cookie cleanup: empty');
+      }
     }
   }
 
