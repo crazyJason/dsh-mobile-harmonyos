@@ -212,6 +212,9 @@ export function runSelfCheck(): SelfCheckResult {
   check('崩溃摘要脱敏 URL 与凭据',
     crashSample.indexOf('192.168.1.20') < 0 && crashSample.indexOf('abcdefghij') < 0 &&
     crashSample.indexOf('<url>') >= 0, result);
+  const crashPath: string = sanitizeCrashText('at E:\\aicode\\dsh-hmos-mobile\\entry\\src\\main\\ets\\pages\\Index.ets:12:3');
+  check('崩溃摘要脱敏 Windows 反斜杠路径',
+    crashPath.indexOf('aicode') < 0 && crashPath.indexOf('Index.ets') >= 0, result);
   const sessionRoute: string | undefined = sessionNotificationRoute('session-42');
   check('任务通知路由仅接受同源 opaque session',
     sessionRoute !== undefined && sanitizeNotificationNavigate(sessionRoute) === sessionRoute &&

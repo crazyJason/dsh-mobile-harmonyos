@@ -16,7 +16,7 @@ const MAX_STACK_CHARS: number = 2048;
 export function sanitizeCrashText(raw: string): string {
   let text: string = raw.slice(0, MAX_STACK_CHARS * 2);
   text = text.replace(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^\s"'<>]+/g, '<url>');
-  text = text.replace(/([A-Za-z]:\\|\/)[^\s"'<>]+\/([A-Za-z0-9_.-]+)/g, '$2');
+  text = text.replace(/([A-Za-z]:\\|\/)[^\s"'<>]+[\\/]([A-Za-z0-9_.-]+)/g, '$2');
   text = text.replace(/(deviceToken|sessionToken|csrfToken|token|key|code)=[A-Za-z0-9_-]{10,}/gi,
     '$1=<redacted>');
   return text.slice(0, MAX_STACK_CHARS);

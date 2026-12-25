@@ -4,7 +4,7 @@
 
 > 🟡 **执行状态：主流程、失败路径与扫码入口已执行（2026-11-24 五轮真机）**
 >
-> - **L1 已执行**：TC-01（安装/启动/空状态）、TC-02（设备端协议自检）在真机上通过；自检项数随构建增长，2026-11-24 真机为 33 项（首轮 24 项），**当前构建为 53 项**。
+> - **L1 已执行**：TC-01（安装/启动/空状态）、TC-02（设备端协议自检）在真机上通过；自检项数随构建增长，2026-11-24 真机为 33 项（首轮 24 项），**当前构建为 54 项**。
 > - **模拟器已验证（2026-12-25）**：DevEco 官方无窗口模拟器「Mate 90 Pro」（HarmonyOS 7 / API 26，x86_64 + Hyper-V）可完成签名 HAP 安装、`hdc` 日志/UI 树/点击/截图全流程；42 项协议自检全过；用本地任务桩网关做 CA 固定配对后，15 秒轮询 `GET /mobile-access/tasks` 并成功发布任务进度常驻通知（TC-35）。
 > - **模拟器二轮验证（2026-12-25）**：在任务桩网关加上 `/mobile-access/background-events` SSE 后，验证事件驱动实时流、HarmonyOS 实况窗（LiveViewKit 进度模板 + 胶囊 + 系统「是否继续接收实况窗」授权）以及被动桌面卡片 extension 注册与摘要写入；SSE 读取改为消息事件唤醒，避免高频轮询定时器。
 > - **模拟器三轮验证（2026-12-25）**：八语言界面切换（简体中文 ↔ 日本語 ↔ 跟随系统）实测生效；原生桥 `files.save.begin/append/cancel` 经 ArkWeb `WebMessagePort` 端到端跑通（页面显示 `BRIDGE_OK:files.save`）；自检扩展至 49 项全过；随后补齐 `files.share` 与返回后台/上次文档 URL/本地崩溃摘要，桩页面显示 `BRIDGE_OK:files.save,files.share`，按返回键后 ability 进入 BACKGROUND 且重开后 WebView 状态保留。
@@ -859,13 +859,24 @@ D-05 就是靠这三条日志在真机上一轮定位的。
 
 说明：这是对客户端 409 分类与提示的桩验证；真实「电脑端设备数达到插件上限」没有在用户环境故意触发（按 TC 备注不要反复触发）。
 
+### 11.14 2026-12-25 第十二轮：TC-39 崩溃摘要脱敏（真机）
+
+为验证 `errorManager` 的未捕获异常路径，临时在 `EntryAbility.onCreate` 的 `installCrashGuard()` 之后注入一次 `throw new Error('TC-39 synthetic crash https://…?token=… at E:\…\EntryAbility.ets')` 的调试构建（验证后 revert，正常构建已重装）。
+
+| 步骤 | 结果 |
+| --- | --- |
+| 1 | 临时构建启动 → hilog `uncaught exception: Error name:Error / Error message:TC-39 synthetic crash <url> at E:\aicode\…\EntryAbility.ets` —— URL 已脱敏，但 **Windows 反斜杠路径没有被脱敏** |
+| 2 | 修复 `sanitizeCrashText` 的路径正则末段 `\/` → `[\\/]`；新增自检「崩溃摘要脱敏 Windows 反斜杠路径」；自检 53→54 项 |
+| 3 | 再注入同一 throw 构建 → hilog `… <url> at EntryAbility.ets`（无 `aicode`）；读取 `dsh_mobile_settings` 的 `last_crash`：`aicode` 不存在、`EntryAbility.ets` 在、token 字符串不存在 |
+| 4 | revert 临时 throw，重装正常构建，App 启动回列表正常；自检 54 项全过 |
+
 ## 12. 真机待复测清单（协议/安全改动）
 
 本轮追平安卓 0.8.14 涉及协议、TLS、通知、权限与原生桥改动。模拟器已完成构建、安装、自检与桩网关端到端验证；插上真机后按以下顺序复测，并在提交信息中列出实际执行的 TC 编号：
 
 | 顺序 | TC | 真机侧重点 | 2026-12-25 状态 |
 | --- | --- | --- | --- |
-| 1 | TC-01、TC-02 | 首次安装/启动、空列表「运行协议自检」应为 **53 项全过** | TC-01 PASS；TC-02 PASS（§11.9 重装后 52 项全过） |
+| 1 | TC-01、TC-02 | 首次安装/启动、空列表「运行协议自检」应为 **54 项全过** | TC-01 PASS；TC-02 PASS（§11.9 重装后 52 项全过） |
 | 2 | TC-04、TC-32、TC-33、TC-34 | 真实局域网/远程配对、系统 Scan Kit 扫码 UI（无相机权限弹窗）、取消路径；确认日志无链接原文或 token | TC-04 远程粘贴 PASS；扫码三项待复测 |
 | 3 | TC-19、TC-20、TC-22、TC-23 | 真实 DSH 页面浏览、自签 CA 的 SSL 续接、会话续期、删除记录后 Cookie 清理 | TC-19/20 PASS；TC-22/23 待复测 |
 | 4 | TC-35 | 厂商通知权限、锁屏/状态栏实况窗（LiveViewKit 授权）与桌面卡片更新 | 常驻通知 PASS；实况窗因无 PROGRESS 权限按设计降级 |
@@ -873,4 +884,4 @@ D-05 就是靠这三条日志在真机上一轮定位的。
 | 6 | TC-38、TC-39、TC-40 | 返回后台保留 WebView 状态、崩溃摘要脱敏、点击任务通知直达对应会话 | TC-38/40 PASS；TC-39 待复测 |
 | 7 | TC-16B、TC-18B | 远程公网证书入口与已固定 CA 的远程降级保护（如有对应测试环境） | 待复测 |
 
-**第八轮补充（§11.10）**：原生桥扩至 15 项并真机桥接桩验证 PASS（`CAPS:15`、`clipboard.read`、`files.pick`、`camera.capture`、取消路径）；同构建再次确认 TC-32 前半（扫码界面可拉起）与 TC-34（取消无错误文案）；当晚补验 TC-32 自签 dsh2 二维码扫码配对 PASS（§11.10）；第九轮验证 TC-22 续期失败恢复与 10 分钟定时续期 PASS（§11.11）；第十轮验证 TC-23 删除记录后 Cookie 清理 PASS（§11.12）；第十一轮用桩验证 TC-13 的 409 客户端提示（§11.13）。仍未覆盖：TC-33（远程通道扫码）、TC-37 的真实 DSH 页 `files.save`/`files.share` finish、TC-39、TC-15 网关侧策略、TC-16/17、TC-18B。
+**第八轮补充（§11.10）**：原生桥扩至 15 项并真机桥接桩验证 PASS（`CAPS:15`、`clipboard.read`、`files.pick`、`camera.capture`、取消路径）；同构建再次确认 TC-32 前半（扫码界面可拉起）与 TC-34（取消无错误文案）；当晚补验 TC-32 自签 dsh2 二维码扫码配对 PASS（§11.10）；第九轮验证 TC-22 续期失败恢复与 10 分钟定时续期 PASS（§11.11）；第十轮验证 TC-23 删除记录后 Cookie 清理 PASS（§11.12）；第十一轮用桩验证 TC-13 的 409 客户端提示（§11.13）；第十二轮真机验证 TC-39 崩溃摘要脱敏（并修复 Windows 反斜杠路径未脱敏，§11.14）。仍未覆盖：TC-33（远程通道扫码）、TC-37 的真实 DSH 页 `files.save`/`files.share` finish、TC-15 网关侧策略、TC-16/17、TC-18B。
