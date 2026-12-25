@@ -11,6 +11,7 @@ import { common, wantConstant, Want } from '@kit.AbilityKit';
 import { fileIo, fileUri, picker } from '@kit.CoreFileKit';
 import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { notificationManager } from '@kit.NotificationKit';
+import { camera, cameraPicker } from '@kit.CameraKit';
 import { TaskProgressService } from './TaskProgressService';
 import { Log } from '../common/Log';
 import { JsonObject, parseJsonObject, readNumber, readString } from '../common/Json';
@@ -19,19 +20,23 @@ import { sanitizeFileName } from '../protocol/DownloadName';
 export const BRIDGE_CHUNK_BYTES: number = 192 * 1024;
 export const BRIDGE_TOTAL_BYTES: number = 8 * 1024 * 1024;
 export const BRIDGE_CAPABILITIES: string[] = [
-  'files.save',
+  'files.pick',
+  'camera.capture',
+  'share',
   'files.share',
+  'files.save',
+  'clipboard.read',
   'clipboard.write',
   'auth.renew',
   'notification.notify',
   'notification.settings',
+  'notification.background.get',
+  'notification.background.set',
   'mobile.switch-computer',
   'mobile.display-scale.get',
-  'mobile.display-scale.set',
-  'share',
-  'notification.background.get',
-  'notification.background.set'
+  'mobile.display-scale.set'
 ];
+export const BRIDGE_CLIPBOARD_CHARS: number = 256 * 1024;
 
 /** App-side hooks supplied by BrowserView for capabilities beyond file transfer. */
 export class BridgeHooks {
@@ -39,6 +44,8 @@ export class BridgeHooks {
   switchComputer: () => void = () => undefined;
   applyScale: (scale: number) => void = () => undefined;
   readScale: () => number = () => 1;
+  /** Shows the PasteButton prompt that grants a one-shot clipboard read. */
+  requestClipboardRead: (requestId: string) => void = () => undefined;
 }
 
 class SaveTransfer {
@@ -58,12 +65,167 @@ class SaveTransfer {
   }
 }
 
+interface AcceptSuffixGroup {
+  mime: string;
+  suffixes: string[];
+}
+
+const ACCEPT_SUFFIX_GROUPS: AcceptSuffixGroup[] = [
+  { mime: 'image/*', suffixes: ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.svg'] },
+  { mime: 'video/*', suffixes: ['.mp4', '.webm', '.mov', '.mkv', '.3gp'] },
+  { mime: 'audio/*', suffixes: ['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg'] },
+  { mime: 'text/*', suffixes: ['.txt', '.md', '.csv', '.json', '.html', '.htm', '.xml', '.css', '.js', '.ts', '.log'] },
+  { mime: 'application/pdf', suffixes: ['.pdf'] },
+  { mime: 'application/json', suffixes: ['.json'] },
+  { mime: 'application/zip', suffixes: ['.zip'] },
+  { mime: 'application/msword', suffixes: ['.doc'] },
+  { mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', suffixes: ['.docx'] },
+  { mime: 'application/vnd.ms-excel', suffixes: ['.xls'] },
+  { mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', suffixes: ['.xlsx'] }
+];
+
+/** Maps a picked file name to the MIME type reported by Android's ContentResolver. */
+export function mimeTypeForName(name: string): string {
+  const dot: number = name.lastIndexOf('.');
+  if (dot < 0) {
+    return 'application/octet-stream';
+  }
+  switch (name.slice(dot + 1).toLowerCase()) {
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'png':
+      return 'image/png';
+    case 'gif':
+      return 'image/gif';
+    case 'webp':
+      return 'image/webp';
+    case 'bmp':
+      return 'image/bmp';
+    case 'svg':
+      return 'image/svg+xml';
+    case 'heic':
+      return 'image/heic';
+    case 'pdf':
+      return 'application/pdf';
+    case 'json':
+      return 'application/json';
+    case 'txt':
+    case 'log':
+      return 'text/plain';
+    case 'md':
+      return 'text/markdown';
+    case 'csv':
+      return 'text/csv';
+    case 'html':
+    case 'htm':
+      return 'text/html';
+    case 'css':
+      return 'text/css';
+    case 'js':
+      return 'text/javascript';
+    case 'xml':
+      return 'application/xml';
+    case 'zip':
+      return 'application/zip';
+    case 'mp3':
+      return 'audio/mpeg';
+    case 'wav':
+      return 'audio/wav';
+    case 'm4a':
+      return 'audio/mp4';
+    case 'mp4':
+      return 'video/mp4';
+    case 'webm':
+      return 'video/webm';
+    case 'mov':
+      return 'video/quicktime';
+    case 'wasm':
+      return 'application/wasm';
+    case 'doc':
+      return 'application/msword';
+    case 'docx':
+      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    case 'xls':
+      return 'application/vnd.ms-excel';
+    case 'xlsx':
+      return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    case 'ppt':
+      return 'application/vnd.ms-powerpoint';
+    case 'pptx':
+      return 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+    default:
+      return 'application/octet-stream';
+  }
+}
+
+function suffixesForMime(mime: string): string[] {
+  for (const group of ACCEPT_SUFFIX_GROUPS) {
+    if (group.mime === mime) {
+      return group.suffixes;
+    }
+  }
+  return [];
+}
+
+function acceptedMimeList(input: JsonObject | undefined): string[] {
+  const values: string[] = [];
+  if (input === undefined) {
+    return values;
+  }
+  const raw: Object | undefined = input['accept'];
+  if (raw === undefined) {
+    return values;
+  }
+  if (typeof raw === 'string') {
+    for (const part of (raw as string).split(',')) {
+      if (part.trim().length > 0) {
+        values.push(part.trim().toLowerCase());
+      }
+    }
+  } else if (Array.isArray(raw)) {
+    const items: Object[] = raw as Object[];
+    for (const item of items) {
+      if (typeof item === 'string') {
+        for (const part of (item as string).split(',')) {
+          if (part.trim().length > 0) {
+            values.push(part.trim().toLowerCase());
+          }
+        }
+      }
+    }
+  }
+  return values;
+}
+
+/** Android `accept` MIME filters -> HarmonyOS `fileSuffixFilters` (empty means all files). */
+function suffixFilterForAccept(input: JsonObject | undefined): string {
+  const mimes: string[] = acceptedMimeList(input);
+  if (mimes.length === 0) {
+    return '';
+  }
+  const suffixes: string[] = [];
+  for (const mime of mimes) {
+    if (mime === '*/*' || mime === '*') {
+      return '';
+    }
+    for (const suffix of suffixesForMime(mime)) {
+      if (suffixes.indexOf(suffix) < 0) {
+        suffixes.push(suffix);
+      }
+    }
+  }
+  return suffixes.join(',');
+}
+
 export class NativeBridgeHost {
   private context: common.UIAbilityContext | undefined;
   private replyHandler: ((payload: string) => void) | undefined = undefined;
   private hooks: BridgeHooks = new BridgeHooks();
   private transfers: Map<string, SaveTransfer> = new Map<string, SaveTransfer>();
   private sequence: number = 0;
+  private activityRequest: string | undefined = undefined;
+  private clipboardRequest: string | undefined = undefined;
 
   attach(context: common.UIAbilityContext | undefined,
     replyHandler: (payload: string) => void, hooks: BridgeHooks): void {
@@ -73,6 +235,8 @@ export class NativeBridgeHost {
   }
 
   detach(): void {
+    this.activityRequest = undefined;
+    this.clipboardRequest = undefined;
     this.transfers.forEach((transfer: SaveTransfer) => {
       try { fileIo.rmdirSync(transfer.directory); } catch (error) { Log.warn('bridge cleanup failed'); }
     });
@@ -124,6 +288,12 @@ export class NativeBridgeHost {
       this.finish(requestId, input);
     } else if (action === 'files.save.cancel' || action === 'files.share.cancel') {
       this.cancel(requestId, input);
+    } else if (action === 'files.pick') {
+      this.pickFile(requestId, input);
+    } else if (action === 'camera.capture') {
+      this.capturePhoto(requestId);
+    } else if (action === 'clipboard.read') {
+      this.readClipboard(requestId);
     } else if (action === 'clipboard.write') {
       this.writeClipboard(requestId, input);
     } else if (action === 'auth.renew') {
@@ -399,6 +569,186 @@ export class NativeBridgeHost {
     }).catch((error: Object) => {
       this.reply(requestId, false, undefined, 'denied');
     });
+  }
+
+  /** Opens the system document picker (Android `files.pick`): returns one file as base64. */
+  private pickFile(requestId: string, input: JsonObject | undefined): void {
+    const context: common.UIAbilityContext | undefined = this.context;
+    if (context === undefined) {
+      this.reply(requestId, false, undefined, 'unavailable');
+      return;
+    }
+    if (this.activityRequest !== undefined) {
+      this.reply(requestId, false, undefined, 'busy');
+      return;
+    }
+    const options: picker.DocumentSelectOptions = { maxSelectNumber: 1 };
+    const filter: string = suffixFilterForAccept(input);
+    if (filter.length > 0) {
+      options.fileSuffixFilters = [filter];
+    }
+    this.activityRequest = requestId;
+    try {
+      const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
+      documentPicker.select(options).then((uris: Array<string>) => {
+        this.activityRequest = undefined;
+        if (uris.length === 0) {
+          this.reply(requestId, false, undefined, 'cancelled');
+          return;
+        }
+        this.replyBinaryFile(requestId, uris[0], 'file');
+      }).catch((error: BusinessError) => {
+        this.activityRequest = undefined;
+        this.reply(requestId, false, undefined, 'cancelled');
+      });
+    } catch (error) {
+      this.activityRequest = undefined;
+      this.reply(requestId, false, undefined, 'unavailable');
+    }
+  }
+
+  /** Opens the system camera picker (Android `camera.capture`): one JPEG as base64. */
+  private capturePhoto(requestId: string): void {
+    const context: common.UIAbilityContext | undefined = this.context;
+    if (context === undefined) {
+      this.reply(requestId, false, undefined, 'unavailable');
+      return;
+    }
+    if (this.activityRequest !== undefined) {
+      this.reply(requestId, false, undefined, 'busy');
+      return;
+    }
+    const path: string = `${context.cacheDir}/dsh-camera-${Date.now()}.jpg`;
+    try {
+      const created: fileIo.File = fileIo.openSync(path,
+        fileIo.OpenMode.CREATE | fileIo.OpenMode.TRUNC | fileIo.OpenMode.WRITE_ONLY);
+      fileIo.closeSync(created);
+    } catch (error) {
+      this.reply(requestId, false, undefined, 'storage');
+      return;
+    }
+    const profile: cameraPicker.PickerProfile = {
+      cameraPosition: camera.CameraPosition.CAMERA_POSITION_BACK,
+      saveUri: fileUri.getUriFromPath(path)
+    };
+    this.activityRequest = requestId;
+    cameraPicker.pick(context, [cameraPicker.PickerMediaType.PHOTO], profile).then((result: cameraPicker.PickerResult) => {
+      this.activityRequest = undefined;
+      if (result.resultCode !== 0 || result.resultUri === undefined || result.resultUri.length === 0) {
+        this.removeTemporaryFile(path);
+        this.reply(requestId, false, undefined, 'cancelled');
+        return;
+      }
+      this.replyBinaryFile(requestId, path, `camera-${Date.now()}.jpg`);
+      this.removeTemporaryFile(path);
+    }).catch((error: BusinessError) => {
+      this.activityRequest = undefined;
+      this.removeTemporaryFile(path);
+      this.reply(requestId, false, undefined, 'cancelled');
+    });
+  }
+
+  private removeTemporaryFile(path: string): void {
+    try {
+      fileIo.unlinkSync(path);
+    } catch (error) {
+      Log.warn('camera temp file cleanup failed');
+    }
+  }
+
+  /**
+   * Reads a picked file into the Android-compatible `{name, type, base64}` reply.
+   * One file up to the 8 MiB transfer bound is returned (Android `MAX_BINARY_BYTES`).
+   */
+  private replyBinaryFile(requestId: string, uri: string, fallbackName: string): void {
+    let fd: number = -1;
+    try {
+      const opened: fileIo.File = fileIo.openSync(uri, fileIo.OpenMode.READ_ONLY);
+      fd = opened.fd;
+      const size: number = fileIo.statSync(fd).size;
+      if (size < 0 || size > BRIDGE_TOTAL_BYTES) {
+        fileIo.closeSync(fd);
+        fd = -1;
+        this.reply(requestId, false, undefined, 'payload_too_large');
+        return;
+      }
+      const bytes: Uint8Array = new Uint8Array(size);
+      if (size > 0) {
+        const chunk: ArrayBuffer = new ArrayBuffer(64 * 1024);
+        const chunkBytes: Uint8Array = new Uint8Array(chunk);
+        let position: number = 0;
+        while (position < size) {
+          const want: number = Math.min(chunk.byteLength, size - position);
+          const got: number = fileIo.readSync(fd, chunk, { length: want });
+          if (got <= 0) {
+            break;
+          }
+          bytes.set(chunkBytes.subarray(0, got), position);
+          position += got;
+        }
+        if (position !== size) {
+          fileIo.closeSync(fd);
+          fd = -1;
+          this.reply(requestId, false, undefined, 'failed');
+          return;
+        }
+      }
+      fileIo.closeSync(fd);
+      fd = -1;
+      let name: string | undefined = undefined;
+      try {
+        name = sanitizeFileName(new fileUri.FileUri(uri).name);
+      } catch (error) {
+        name = undefined;
+      }
+      if (name === undefined || name.length === 0) {
+        name = sanitizeFileName(fallbackName);
+      }
+      const fileName: string = name === undefined ? 'file' : name;
+      const encoded: string = new util.Base64Helper().encodeToStringSync(bytes);
+      const value: string = `{"name":${JSON.stringify(fileName)},"type":${JSON.stringify(mimeTypeForName(fileName))},"base64":"${encoded}"}`;
+      this.reply(requestId, true, value);
+    } catch (error) {
+      if (fd >= 0) {
+        try {
+          fileIo.closeSync(fd);
+        } catch (closeError) {
+          Log.warn('picked file descriptor cleanup failed');
+        }
+      }
+      this.reply(requestId, false, undefined, 'failed');
+    }
+  }
+
+  private readClipboard(requestId: string): void {
+    if (this.clipboardRequest !== undefined) {
+      this.reply(requestId, false, undefined, 'busy');
+      return;
+    }
+    this.clipboardRequest = requestId;
+    try {
+      this.hooks.requestClipboardRead(requestId);
+    } catch (error) {
+      this.clipboardRequest = undefined;
+      this.reply(requestId, false, undefined, 'unavailable');
+    }
+  }
+
+  /** Called after the PasteButton gesture: resolves the waiting clipboard.read request. */
+  completeClipboardRead(requestId: string, text: string | undefined, code?: string): void {
+    if (this.clipboardRequest !== requestId) {
+      return;
+    }
+    this.clipboardRequest = undefined;
+    if (text === undefined) {
+      this.reply(requestId, false, undefined, code === undefined ? 'cancelled' : code);
+      return;
+    }
+    if (text.length > BRIDGE_CLIPBOARD_CHARS) {
+      this.reply(requestId, false, undefined, 'payload_too_large');
+      return;
+    }
+    this.reply(requestId, true, `{"text":${JSON.stringify(text)}}`);
   }
 
   private cleanup(transfer: SaveTransfer): void {

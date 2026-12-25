@@ -383,11 +383,11 @@ ArkWeb 对自签证书会触发 `onSslErrorEvent`。本项目不盲目 `handleCo
 | `MainActivity.kt` | `pages/Index.ets` + `pages/BrowserView.ets` | Android 在 Activity 中管理 WebView、SSL 回调、会话恢复；ArkTS 拆成 ArkUI 页面 + ArkWeb 容器，会话续期由 `AppService` 负责 |
 | `NativeSessionCookieInstaller.kt` / `NativeSessionCookies.kt` | `service/AppService.ets#installCookies` | 同样的 4 个 Cookie 名与属性；Android 写 `CookieManager`，ArkTS 写 `WebCookieManager` |
 | `SecureWebViewClient.kt`（SSL 续接） | `pages/BrowserView.ets#handleSslError` + `AppService.shouldContinueSslError` | 同样的“链中固定 CA 或 leaf 可由固定 CA 验签才放行”策略 |
-| `NativeBridge.kt`（`files.save`/`files.share` 部分）、`NativeBridgePolicy.kt` | `service/NativeBridge.ets` + `common/NativeBridgeScript.ets` | 经 ArkWeb `WebMessagePort` 注入 `window.dshMobileNative` / `window.__DSH_MOBILE_NATIVE__`，192 KiB 分块、8 MiB 上限、系统 DocumentViewPicker 保存 / `ohos.want.action.sendData` 分享；仅声明这两项能力 |
+| `NativeBridge.kt`、`NativeBridgePolicy.kt` | `service/NativeBridge.ets` + `common/NativeBridgeScript.ets` | 经 ArkWeb `WebMessagePort` 注入 `window.dshMobileNative` / `window.__DSH_MOBILE_NATIVE__`，声明并实现 Android 的 15 项能力：`files.save`/`files.share`（192 KiB 分块、8 MiB）、`files.pick`（DocumentViewPicker 单文件 ≤8 MiB，`accept`→后缀筛选，返回 `{name,type,base64}`）、`camera.capture`（系统 CameraPicker 拍照后读回 JPEG）、`clipboard.write`、`clipboard.read`（系统 PasteButton 授权弹层，≤256 KiB 文本）、`auth.renew`、`notification.notify`/`notification.settings`/`notification.background.get|set`、`mobile.switch-computer`、`mobile.display-scale.get|set`、`share`；仅声明可兑现能力 |
 | `LocalePreference.kt`、`strings.xml`（八语言） | `common/LocalePreference.ets` + `common/I18n.ets` | 跟随系统 + 八语言，`ApplicationContext.setLanguage` + 99 键字典覆盖 UI、通知与卡片文案 |
 | `TaskProgressForegroundSync.kt`、`TaskIslandPolicy.kt`、`TaskProgressWidgetProvider.kt` | `protocol/TaskProgress.ets`、`service/TaskProgressService.ets`、`service/LiveViewBridge.ets`、`form/ProgressFormAbility.ets` | SSE 实时流 + 15 秒轮询、短期 Session 复用、稳定通知指纹、LiveViewKit 实况窗、被动桌面卡片 |
 | `QrDecoder.kt`、`ScanActivity.kt` | `common/Scanner.ets` | 上游自绘扫码 Activity + 自带解码器；本项目改为调用系统 Scan Kit 默认界面（`startScanForResult`），相机预览在系统进程内，因此仍不申请 CAMERA。差异：不能定制取景界面，且依赖设备上的 HMS Scan 服务（[ADR-0006](adr/0006-scan-with-system-scankit-ui.md)） |
-| `DeviceStatusPoller.kt` | `pages/Index.ets#refreshStatuses` + `AppService.probe` | 简化版：进入列表时逐台探活、菜单里可“立即检测”，没有周期性轮询器 |
+| `DeviceStatusPoller.kt` | `pages/Index.ets#refreshStatuses` + `AppService.probe` | 列表可见时每 30 秒周期探活（`Index.statusTimer`，配对中暂停）、菜单「立即检测」；离开页面释放定时器 |
 | `IrohConnectionController.kt`、`IrohHttpsTransport.kt` 等 | **未实现** | 只支持 HTTPS 直连入口 |
 | `AppUpdateChecker.kt` / `BackgroundNotificationService.kt` / `TaskNotificationPublisher.kt` | `service/TaskProgressService.ets`（部分） | 已实现打开浏览会话期间的任务进度通知/实况窗；无独立后台服务、无应用内更新 |
 | 单元测试（`app/src/test/...`） | `common/SelfCheck.ets`（设备端自检） | Android 用 JVM 单测覆盖协议规则；ArkTS 目前没有单元测试框架接入，改为在设备上运行一组纯规则自检（origin/密钥/链接），不覆盖网络与证书 |
@@ -418,7 +418,6 @@ ArkWeb 对自签证书会触发 `onSslErrorEvent`。本项目不盲目 `handleCo
 | ~~远程/局域网模式判定比上游简单~~（已修复） | 现按 `protocol/RemoteHost.ets` 分类：Tailscale/cpolar/cloudflared 隧道后缀、全局可路由 IPv4 为 REMOTE；`.local`/`.lan`/`.home`/`.internal`/`.localhost` 与私网/保留地址段为 LAN | 已关闭 |
 | 协议层中 `fetchMetadata` 未接入主流程（`preserveRemotePin` 已在配对流程接线，`isPinnedAuthority` 已用于 SSL 续接与自检，`fetchServedCertificate` 已用于 TLS 诊断日志） | metadata 兼容性提示尚未使用 | 在诊断流程中接入 |
 | ~~删除本地设备记录时未主动清除 ArkWeb 中已注入的会话 Cookie~~（已修复） | `AppService.remove()` 与 `pair()` 现调用 `WebCookieManager.clearSessionCookieSync()`，并清除对应的上次文档 URL | 已关闭 |
-| 原生桥实现 12 项能力 | `files.pick`、`camera.capture`、`clipboard.read` 等涉及相机/剪贴板读取权限的能力不可用，页面按 advertised capabilities 隐藏对应控件 | 按上游 `NativeBridgePolicy` 白名单逐项扩展 |
 | 无 Web Push / 无独立后台服务 / 无 iroh | 见 [README 已知限制](../README.md#已知限制) | 后续版本 |
 | 扫码依赖系统 Scan Kit 默认界面 | 界面外观不可定制；设备缺少 HMS Scan 服务时扫码不可用（此时只能粘贴）。以 `1000500002` 区分「用户取消」，其余失败提示改用粘贴 | 粘贴路径永久保留作为兜底；需要定制时按 [ADR-0006](adr/0006-scan-with-system-scankit-ui.md) 重新评估 |
 | 无真机自动化测试、无 ArkTS 单元测试 | 协议规则只有自检 + 手工测试 | 引入 ohosTest / Hypium 或把纯规则抽到可测模块 |

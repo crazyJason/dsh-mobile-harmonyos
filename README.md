@@ -49,9 +49,9 @@
 | 已配对设备管理 | 元数据存 `@ohos.data.preferences`，设备凭据存 **Asset Store Kit**，列表、重命名、删除、立即检测、复制链接（`https://host[:port]/`） |
 | 网页浏览 | ArkWeb 容器加载已配对 origin 的 DSH 移动端页面，注入 `dsh_ma_*` 会话 Cookie |
 | 失败分类 | 401/403、409、429、`device_revoked` / `device_expired` / `source_network_untrusted` 等给出可读提示 |
-| 设备端协议自检 | 空列表与设置页均可运行「协议自检」（**52 项**）：校验 origin 解析/拒绝、`dsh1`/`dsh2` 密钥、配对 URL 与 legacy 片段、同源 vs `wss:` 固定 authority、ASN.1 证书有效期解析、手填地址缺省端口、扫码头分类、同源 `blob:` 子框架、下载真实文件名、任务快照解析与通知指纹、八语言字典、上次文档 URL 策略、任务通知同源路由、远程隧道/局域网后缀分类、崩溃摘要脱敏与原生桥能力声明；用于确认安装的构建与协议文档一致 |
+| 设备端协议自检 | 空列表与设置页均可运行「协议自检」（**53 项**）：校验 origin 解析/拒绝、`dsh1`/`dsh2` 密钥、配对 URL 与 legacy 片段、同源 vs `wss:` 固定 authority、ASN.1 证书有效期解析、手填地址缺省端口、扫码头分类、同源 `blob:` 子框架、下载真实文件名、任务快照解析与通知指纹、八语言字典、上次文档 URL 策略、任务通知同源路由、远程隧道/局域网后缀分类、崩溃摘要脱敏与原生桥能力声明；用于确认安装的构建与协议文档一致 |
 | 界面语言 | 设置 →「界面语言」支持跟随系统及简体中文、English、Italiano、日本語、한국어、Español、Français、Deutsch；覆盖主页面、错误提示、任务通知与桌面卡片文案（上游 0.8.5 行为） |
-| 最小原生桥（12 项能力） | 页面可经 `window.dshMobileNative` / `window.__DSH_MOBILE_NATIVE__` 调用 `files.save`、`files.share`（192 KiB 分块、8 MiB 上限、系统文件选择器/分享）、`clipboard.write`、`auth.renew`、`notification.notify`、`notification.settings`、`mobile.switch-computer`、`mobile.display-scale.get/set`、`share`、`notification.background.get/set`；仅声明可兑现能力，不虚报不支持的能力（上游 0.8.3/0.8.8 行为） |
+| 原生桥（15 项能力，与 Android 清单一致） | 页面可经 `window.dshMobileNative` / `window.__DSH_MOBILE_NATIVE__` 调用全部 15 项：`files.save`、`files.share`（192 KiB 分块、8 MiB 上限、系统文件选择器/分享）、`files.pick`（系统 DocumentViewPicker 选一个文件，≤8 MiB，按 `accept` 映射后缀筛选，返回 `{name,type,base64}`）、`camera.capture`（系统 CameraPicker 拍照，不申请相机权限，返回 JPEG 的 `{name,type,base64}`）、`clipboard.write`、`clipboard.read`（系统 PasteButton 用户手势授权后读一次，≤256 KiB 文本）、`auth.renew`、`notification.notify`、`notification.settings`、`notification.background.get/set`、`mobile.switch-computer`、`mobile.display-scale.get/set`、`share`；仅声明可兑现能力（上游 0.8.3/0.8.8 行为） |
 | 任务进度通知 / 实况窗 / 桌面卡片 | 设置 →「任务进度通知」开启后，复用短期 Session 订阅 `/mobile-access/background-events` SSE（`task-progress` 实时事件），并以 15 秒轮询 `GET /mobile-access/tasks` 兜底；有运行中/等待/失败任务时发布常驻通知与 HarmonyOS **实况窗**（LiveViewKit），并向已添加的桌面卡片推送有界摘要。内容指纹排除 `tool`/`step`，避免锁屏重复点亮（上游 0.8.10–0.8.14 行为） |
 | 下载与预览 | 同源 `blob:` 子框架放行（DSH 交互式 HTML 预览）；下载按 `Content-Disposition` → `/api/file?path=` → URL 解析真实文件名，经系统文件选择器保存 |
 | 扫码配对 | 「添加电脑」→「扫一扫二维码」调用**系统扫码界面**（Scan Kit 默认 UI），扫电脑端插件生成的配对二维码；扫到的链接与粘贴的完全等价，走同一个 `interpretPairingInput`。**不申请相机权限**：相机预览在系统进程内（见 [ADR-0006](docs/adr/0006-scan-with-system-scankit-ui.md)） |
@@ -60,10 +60,8 @@
 
 | 限制 | 影响 |
 | --- | --- |
-| 原生桥实现 12 项能力 | `files.pick`、`camera.capture`、`clipboard.read` 等涉及相机/剪贴板读取权限的能力未实现；页面按 advertised capabilities 隐藏对应控件 |
 | 无 Web Push / 关闭 App 后的后台任务 | 没有 `mobile-push` 注册与独立后台服务；任务进度 SSE/轮询仅在打开已配对电脑的浏览会话期间运行，退出 App 后实况窗与通知会撤回 |
 | 无 iroh 传输 | 仅支持 HTTPS 直连（局域网 / 自签名 FRP / 公网证书入口），不支持 iroh 点对点通道 |
-| 无原生文件选择器桥接 | Web 页面里触发文件选择时依赖 ArkWeb 默认行为，未做上传/下载策略桥接 |
 | 无应用内更新、无画中画、无后台服务 | 上游 Android 的这些外围功能未移植 |
 
 ## 与上游 Android 客户端的对应关系
@@ -176,7 +174,7 @@ hdc install -r entry\build\default\outputs\default\entry-default-signed.hap
 
 前置条件：手机开启「开发者模式」与「USB 调试」，并在弹窗中允许该电脑调试；`hdc` 来自 `D:\Programs\Huawei\DevEcoStudio\sdk\default\openharmony\toolchains\hdc.exe`（或 DevEco Studio 自带的 sdk toolchains 目录）。
 
-安装后的冒烟检查：先打开 App，在空设备列表点击「运行协议自检」，**期望 52 项全部通过**（2026-11-24 真机基线为 33 项）；未通过时先不要进入配对流程（见 [docs/TESTING.md](docs/TESTING.md) 的 TC-02）。
+安装后的冒烟检查：先打开 App，在空设备列表点击「运行协议自检」，**期望 53 项全部通过**（2026-11-24 真机基线为 33 项）；未通过时先不要进入配对流程（见 [docs/TESTING.md](docs/TESTING.md) 的 TC-02）。
 
 ## 配对使用流程
 
@@ -222,16 +220,15 @@ hdc install -r entry\build\default\outputs\default\entry-default-signed.hap
 
 ## 已知限制
 
-1. **真机验收覆盖局域网主流程与失败路径**：2026-11-24 已在真机上跑通安装、配对、浏览、重启恢复、撤销、过期码、网关不可达、证书不匹配、换网与前后台切换，以及公网证书快速隧道远程通道；设备上限、受信网段的网关侧策略、命名隧道与自签 FRP 远程入口仍未验证（见 [docs/TESTING.md](docs/TESTING.md#11-执行记录2026-11-24-第一轮)）。
+1. **真机验收覆盖**：2026-11-24 与 2026-12-25 的真机轮次已覆盖安装、配对、浏览、重启恢复、撤销、过期码、网关不可达、证书不匹配、换网、前后台切换、任务通知、会话路由与八语言等；仍有部分用例待复测（见 [docs/TESTING.md](docs/TESTING.md) §12），设备上限、受信网段的网关侧策略、命名隧道与自签 FRP 远程入口未验证。
 2. **扫码依赖系统 Scan Kit**：用系统扫码界面（相机预览在系统进程，应用**不申请相机权限**），因此界面外观不可定制；设备缺少 HMS Scan 服务时扫码不可用，此时用「从剪贴板粘贴」。扫码结果与粘贴的链接完全等价，配对失败时仍按 [docs/TESTING.md](docs/TESTING.md) 的 TC-32…TC-34 排查。
 3. **无推送**：没有 `mobile-push` 注册，后台任务完成/需要确认时不会收到系统通知。
 4. **无 iroh**：上游 Android 的 iroh 点对点传输未移植；仅支持 HTTPS 直连入口（局域网、自签名 FRP、公网证书）。
-5. **无 `window.dshMobileNative`**：页面运行在上游的浏览器模式，依赖原生能力的增强功能不可用。
-6. **无原生文件选择器桥接**：网页内的文件上传走 ArkWeb 默认行为，未实现下载路径策略、分享与保存。
+5. **`clipboard.read` 需要用户手势**：HarmonyOS 的 `READ_PASTEBOARD` 是 system_basic 受限权限，普通应用不能静默读取剪贴板；页面调用 `clipboard.read` 时 App 会显示带系统 PasteButton 的授权弹层，用户点「粘贴」后返回一次文本（最多 256 KiB）。其余 14 项原生桥能力与 Android 对应。
+6. **`files.pick` / `camera.capture` 每次一个文件、最多 8 MiB**：`files.pick` 的 `accept` 由 MIME 映射到系统文件后缀筛选（未识别的 MIME 不筛选）；`camera.capture` 用系统 CameraPicker，不申请相机权限，拍到的是 JPEG 的 base64。
 7. **未移植外围功能**：应用内更新、后台常驻服务、画中画、草稿传输、启动缓存等 Android 侧功能。
 8. **只支持一对一网关的 HTTPS 浏览**：不代理 DSH 的其他端口，也不做本地反向代理。
 9. **签名材料需要自备**：仓库不含任何证书、Profile 或密钥。
-10. **删除本地记录不会主动清除 ArkWeb 会话 Cookie**：旧 Cookie 可能保留到会话过期（仍受 host-only / HTTPS / SameSite=Strict 约束，且只属于同一台电脑）；重新配对成功后会覆盖同名 Cookie。
 
 ## 排障
 
@@ -311,7 +308,7 @@ dsh-mobile-harmonyos/
 
 逐字段的请求/响应示例、校验规则与常量见 **[docs/PROTOCOL.md](docs/PROTOCOL.md)**。上游仓库是协议的事实来源：<https://github.com/saya-ch/dsh-mobile>。如果上游变更了字段、错误码或路径，以该仓库为准，本项目文档会跟随更新。
 
-与上游 Android 客户端相比，本项目**有意未实现**的协议面：iroh 点对点传输、`mobile-push` 推送注册、原生桥 `window.dshMobileNative` 的各类消息。未实现的部分不会伪造：页面检测不到原生桥时按浏览器模式运行，这是上游支持的降级路径。
+与上游 Android 客户端相比，本项目**有意未实现**的协议面：iroh 点对点传输、`mobile-push` 推送注册。未实现的部分不会伪造：页面检测不到原生桥时按浏览器模式运行，这是上游支持的降级路径。
 
 ## 许可证
 

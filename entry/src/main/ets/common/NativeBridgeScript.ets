@@ -47,7 +47,7 @@ export const NATIVE_BRIDGE_SHIM: string = `
   };
   window.__DSH_MOBILE_NATIVE_STATE__ = { pending };
   window.__DSH_MOBILE_NATIVE__ = {
-    capabilities: () => Promise.resolve(["files.save", "files.share", "clipboard.write", "auth.renew", "notification.notify", "notification.settings", "mobile.switch-computer", "mobile.display-scale.get", "mobile.display-scale.set", "share", "notification.background.get", "notification.background.set"]),
+    capabilities: () => Promise.resolve(["files.pick", "camera.capture", "share", "files.share", "files.save", "clipboard.read", "clipboard.write", "auth.renew", "notification.notify", "notification.settings", "notification.background.get", "notification.background.set", "mobile.switch-computer", "mobile.display-scale.get", "mobile.display-scale.set"]),
     invoke: (action, input = {}) => new Promise((resolve, reject) => {
       const requestId = String(Date.now()) + "-" + String(Math.random()).slice(2);
       const timer = setTimeout(() => {

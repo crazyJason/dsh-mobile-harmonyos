@@ -12,7 +12,7 @@ import { resolveDownloadName } from '../protocol/DownloadName';
 import { parseTaskSnapshot, notificationFingerprint } from '../protocol/TaskProgress';
 import { I18N_KEYS, LOCALE_NAMES, SUPPORTED_LOCALES, tr } from './I18n';
 import { sanitizeLocale } from './LocalePreference';
-import { BRIDGE_CAPABILITIES, BRIDGE_CHUNK_BYTES, BRIDGE_TOTAL_BYTES } from '../service/NativeBridge';
+import { BRIDGE_CAPABILITIES, BRIDGE_CHUNK_BYTES, BRIDGE_TOTAL_BYTES, mimeTypeForName } from '../service/NativeBridge';
 import { isRestorableDocumentUrl } from '../protocol/LastDocument';
 import { sanitizeCrashText } from './CrashGuard';
 import { sanitizeNotificationNavigate, sessionNotificationRoute } from '../protocol/SessionRoute';
@@ -192,11 +192,17 @@ export function runSelfCheck(): SelfCheckResult {
   check('界面语言切换示例', tr('zh', 'add_device') === '添加电脑' &&
     tr('ja', 'add_device') === 'PC を追加', result);
   check('原生桥仅声明可兑现的能力',
-    BRIDGE_CAPABILITIES.length === 12 && BRIDGE_CAPABILITIES.indexOf('files.save') >= 0 &&
-    BRIDGE_CAPABILITIES.indexOf('files.share') >= 0 &&
+    BRIDGE_CAPABILITIES.length === 15 && BRIDGE_CAPABILITIES.indexOf('files.pick') >= 0 &&
+    BRIDGE_CAPABILITIES.indexOf('camera.capture') >= 0 &&
+    BRIDGE_CAPABILITIES.indexOf('clipboard.read') >= 0 &&
     BRIDGE_CAPABILITIES.indexOf('notification.background.set') >= 0 &&
     BRIDGE_CAPABILITIES.indexOf('share') >= 0 &&
+    BRIDGE_CAPABILITIES.indexOf('files.save') >= 0 &&
     BRIDGE_CHUNK_BYTES === 192 * 1024 && BRIDGE_TOTAL_BYTES === 8 * 1024 * 1024, result);
+  check('原生桥文件 MIME 映射',
+    mimeTypeForName('photo.JPG') === 'image/jpeg' && mimeTypeForName('a.pdf') === 'application/pdf' &&
+    mimeTypeForName('README.md') === 'text/markdown' &&
+    mimeTypeForName('noext') === 'application/octet-stream', result);
   check('仅恢复同源根文档 URL',
     origin !== undefined && isRestorableDocumentUrl(origin, 'https://192.168.1.20:3443/') &&
     !isRestorableDocumentUrl(origin, 'https://192.168.1.20:3443/?token=abc') &&

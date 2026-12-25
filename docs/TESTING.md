@@ -4,7 +4,7 @@
 
 > 🟡 **执行状态：主流程、失败路径与扫码入口已执行（2026-11-24 五轮真机）**
 >
-> - **L1 已执行**：TC-01（安装/启动/空状态）、TC-02（设备端协议自检）在真机上通过；自检项数随构建增长，2026-11-24 真机为 33 项（首轮 24 项），**当前构建为 52 项**。
+> - **L1 已执行**：TC-01（安装/启动/空状态）、TC-02（设备端协议自检）在真机上通过；自检项数随构建增长，2026-11-24 真机为 33 项（首轮 24 项），**当前构建为 53 项**。
 > - **模拟器已验证（2026-12-25）**：DevEco 官方无窗口模拟器「Mate 90 Pro」（HarmonyOS 7 / API 26，x86_64 + Hyper-V）可完成签名 HAP 安装、`hdc` 日志/UI 树/点击/截图全流程；42 项协议自检全过；用本地任务桩网关做 CA 固定配对后，15 秒轮询 `GET /mobile-access/tasks` 并成功发布任务进度常驻通知（TC-35）。
 > - **模拟器二轮验证（2026-12-25）**：在任务桩网关加上 `/mobile-access/background-events` SSE 后，验证事件驱动实时流、HarmonyOS 实况窗（LiveViewKit 进度模板 + 胶囊 + 系统「是否继续接收实况窗」授权）以及被动桌面卡片 extension 注册与摘要写入；SSE 读取改为消息事件唤醒，避免高频轮询定时器。
 > - **模拟器三轮验证（2026-12-25）**：八语言界面切换（简体中文 ↔ 日本語 ↔ 跟随系统）实测生效；原生桥 `files.save.begin/append/cancel` 经 ArkWeb `WebMessagePort` 端到端跑通（页面显示 `BRIDGE_OK:files.save`）；自检扩展至 49 项全过；随后补齐 `files.share` 与返回后台/上次文档 URL/本地崩溃摘要，桩页面显示 `BRIDGE_OK:files.save,files.share`，按返回键后 ability 进入 BACKGROUND 且重开后 WebView 状态保留。
@@ -118,6 +118,16 @@
 | 预期 | 能力列表只含 `files.save`；分块按单调 offset 写入，完成后所选文件字节与原文件一致，暂存目录被清理；取消时清理暂存且不弹保存框 |
 | 证据 | 页面状态、`hilog -T DshMobile`、保存后的文件校验 |
 | 备注 | 2026-12-25 已在模拟器 + 本地桩页面完成 `files.save` 与 `files.share` 的 `begin/append/cancel` 及 `clipboard.write`/`auth.renew`/`notification.notify`/`mobile.display-scale.get/set` 共 9 项能力端到端验证；真实 DSH 页面的 `finish` + 系统文件选择器/分享面板待真机验收 |
+### TC-37B 原生桥 `files.pick` / `camera.capture` / `clipboard.read`
+
+| 项 | 内容 |
+| --- | --- |
+| 前置 | 已打开已配对电脑的 DSH 页面，`window.__DSH_MOBILE_NATIVE__.capabilities()` 返回 15 项 |
+| 步骤 | 1) `files.pick`（`accept: ['text/plain']`）→ 系统文件选择器选一个 ≤8 MiB 文件；2) `camera.capture` → 系统相机拍照并确认；3) `clipboard.write` 写入已知文本，再 `clipboard.read` → 点授权弹层的系统「粘贴」按钮 |
+| 预期 | 三项都 resolve：`files.pick` / `camera.capture` 返回带 `name`、`type`、`base64` 的 `File`（字节与源一致，MIME 按后缀映射；>8 MiB 回 `payload_too_large`）；取消文件/相机选择回 `cancelled`；`clipboard.read` 点粘贴后 resolve `{text}`、点取消回 `cancelled`，再次读取重新弹授权层 |
+| 证据 | 页面结果显示（`PICK_OK` / `CAM_OK` / `CLIP_OK`）、系统选择器与相机截图、`hilog -T DshMobile` |
+| 备注 | `clipboard.read` 受 HarmonyOS `READ_PASTEBOARD` 受限权限约束，只能经系统 PasteButton 用户手势授权后读取（不静默读）；`camera.capture` 用系统 CameraPicker，不申请 CAMERA 权限 |
+
 ### TC-38 根页面返回后台与上次文档 URL
 
 | 项 | 内容 |
@@ -793,16 +803,33 @@ D-05 就是靠这三条日志在真机上一轮定位的。
 
 附带改动：i18n 新增相对时间 5 键（`time_never` / `time_just_now` / `time_minutes_ago` / `time_hours_ago` / `time_days_ago`）、`copy_link` / `link_copied` / `link_copy_failed`、`status_needs_pairing` / `pair_credential_lost`，八语言补齐（52 项自检中的「八种界面语言字典完整」通过）；LiveView 标题与计数文本改用 `AppService.tr` / `trFormat` 与新键 `task_live_ended`（设备无 PROGRESS 权限，仅编译验证）。旧的 `家（局域网）` / `家` / `公司` 记录随重装清空，公司待去公司后重新配对。
 
+### 11.10 2026-12-25 第八轮：原生桥补齐至 15 项（Mate 60 Pro+）
+
+本轮用本地桥接桩（沿用原 CA，instanceId `46ca62de…`）配对真机验证：Windows 防火墙未放行 13443，先用 `hdc rport tcp:13443 tcp:13443` 把手机 `127.0.0.1:13443` 反向转到电脑；桩必须监听 `0.0.0.0`（rport 转到电脑的 127.0.0.1）。页面经 `/control` 轮询接受 `caps` / `clip` / `pick` / `camera` 指令，结果回传 `/lastresult`。
+
+| 项 | 结果 | 证据 |
+| --- | --- | --- |
+| capabilities = 15 | PASS | `CAPS:15:files.pick,camera.capture,share,files.share,files.save,clipboard.read,clipboard.write,auth.renew,notification.notify,notification.settings,notification.background.get,notification.background.set,mobile.switch-computer,mobile.display-scale.get,mobile.display-scale.set`（顺序与 Android 清单一致） |
+| TC-37B `clipboard.read`（PasteButton） | PASS | 页面 `clipboard.write` 写 `clip-read-ok-123` 后 `clipboard.read` → App 弹「网页请求读取剪贴板」授权层（系统 PasteButton）；点「粘贴」后页面收到 `CLIP_OK:"clip-read-ok-123"` |
+| TC-37B `files.pick` | PASS | 系统 DocumentViewPicker（`accept:['text/plain']` → 后缀筛选）→ 选下载目录的 28 B 文本 → `PICK_OK:dsh-pick-test.txt|text/plain|28|dsh pick file 2026-12-25 OK` |
+| TC-37B `camera.capture` | PASS | 系统 CameraPicker（模块未申请 CAMERA 权限）→ 拍照 → 确认 → `CAM_OK:dsh-camera-…jpg|image/jpeg|2940015|JPEG` |
+| TC-37B 取消路径 | PASS | `files.pick` 选择器按返回 → 页面 `ERR:pick:cancelled` |
+| TC-32 前半 / TC-34 复验 | PASS | 同构建点「扫一扫二维码」→ 系统「扫描二维码」界面（安全访问相机 / 轻触照亮 / 图库）；按返回回添加页，无错误文案，hilog 仅 `scan cancelled by the user`（本轮未扫真实二维码） |
+
+验证后已删除桩设备记录（原有 `dsh-home` / `WIN-BKEH04GKOHB` 两条配对保留）、删掉推送的测试文件、移除 hdc rport 并停桩。
+
 ## 12. 真机待复测清单（协议/安全改动）
 
 本轮追平安卓 0.8.14 涉及协议、TLS、通知、权限与原生桥改动。模拟器已完成构建、安装、自检与桩网关端到端验证；插上真机后按以下顺序复测，并在提交信息中列出实际执行的 TC 编号：
 
 | 顺序 | TC | 真机侧重点 | 2026-12-25 状态 |
 | --- | --- | --- | --- |
-| 1 | TC-01、TC-02 | 首次安装/启动、空列表「运行协议自检」应为 **52 项全过** | TC-01 PASS；TC-02 PASS（§11.9 重装后 52 项全过） |
+| 1 | TC-01、TC-02 | 首次安装/启动、空列表「运行协议自检」应为 **53 项全过** | TC-01 PASS；TC-02 PASS（§11.9 重装后 52 项全过） |
 | 2 | TC-04、TC-32、TC-33、TC-34 | 真实局域网/远程配对、系统 Scan Kit 扫码 UI（无相机权限弹窗）、取消路径；确认日志无链接原文或 token | TC-04 远程粘贴 PASS；扫码三项待复测 |
 | 3 | TC-19、TC-20、TC-22、TC-23 | 真实 DSH 页面浏览、自签 CA 的 SSL 续接、会话续期、删除记录后 Cookie 清理 | TC-19/20 PASS；TC-22/23 待复测 |
 | 4 | TC-35 | 厂商通知权限、锁屏/状态栏实况窗（LiveViewKit 授权）与桌面卡片更新 | 常驻通知 PASS；实况窗因无 PROGRESS 权限按设计降级 |
 | 5 | TC-36、TC-37 | 界面语言切换（简体中文 ↔ 日本語 ↔ 跟随系统）；真实 DSH 页面 `files.save.finish` 文件选择器与 `files.share.finish` 分享面板 | TC-36 PASS（另修相对时间本地化、英文顶栏溢出 §11.9）；TC-37 待复测 |
 | 6 | TC-38、TC-39、TC-40 | 返回后台保留 WebView 状态、崩溃摘要脱敏、点击任务通知直达对应会话 | TC-38/40 PASS；TC-39 待复测 |
 | 7 | TC-16B、TC-18B | 远程公网证书入口与已固定 CA 的远程降级保护（如有对应测试环境） | 待复测 |
+
+**第八轮补充（§11.10）**：原生桥扩至 15 项并真机桥接桩验证 PASS（`CAPS:15`、`clipboard.read`、`files.pick`、`camera.capture`、取消路径）；同构建再次确认 TC-32 前半（扫码界面可拉起）与 TC-34（取消无错误文案）。仍未覆盖：真实二维码扫码（TC-32/33）、TC-22/23、TC-37 的真实 DSH 页 `files.save`/`files.share` finish、TC-39 与 TC-13/15/16/17/18B。

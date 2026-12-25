@@ -9,7 +9,7 @@
 import { webview } from '@kit.ArkWeb';
 import { common } from '@kit.AbilityKit';
 import { promptAction } from '@kit.ArkUI';
-import { BusinessError } from '@kit.BasicServicesKit';
+import { BusinessError, pasteboard } from '@kit.BasicServicesKit';
 import { preferences } from '@kit.ArkData';
 import { fileIo } from '@kit.CoreFileKit';
 import { picker } from '@kit.CoreFileKit';
@@ -44,6 +44,7 @@ export struct BrowserView {
   @State private progress: number = 0;
   @State private pageTitle: string = '';
   @State private loading: boolean = true;
+  @State private clipboardPrompt: string = '';
   private controller: webview.WebviewController = new webview.WebviewController();
   private bridge: NativeBridgeHost = new NativeBridgeHost();
   private messagePort: webview.WebMessagePort | undefined = undefined;
@@ -61,6 +62,9 @@ export struct BrowserView {
     hooks.renew = (): Promise<void> => AppService.get().renewSession(this.record).then(() => undefined);
     hooks.switchComputer = (): void => this.onExit();
     hooks.readScale = (): number => this.displayScale;
+    hooks.requestClipboardRead = (requestId: string): void => {
+      this.clipboardPrompt = requestId;
+    };
     hooks.applyScale = (scale: number): void => {
       this.displayScale = scale;
       this.saveDisplayScale(scale);
@@ -86,6 +90,10 @@ export struct BrowserView {
 
   aboutToDisappear(): void {
     BrowserNavigation.controller = undefined;
+    if (this.clipboardPrompt.length > 0) {
+      this.bridge.completeClipboardRead(this.clipboardPrompt, undefined, 'cancelled');
+      this.clipboardPrompt = '';
+    }
     if (this.refreshTimer >= 0) {
       clearInterval(this.refreshTimer);
       this.refreshTimer = -1;
@@ -322,6 +330,38 @@ export struct BrowserView {
     return false;
   }
 
+  /** Resolves a waiting clipboard.read after the PasteButton gesture granted a one-shot read. */
+  private finishClipboardRead(result: PasteButtonOnClickResult | undefined): void {
+    const requestId: string = this.clipboardPrompt;
+    if (requestId.length === 0) {
+      return;
+    }
+    if (result === undefined) {
+      this.clipboardPrompt = '';
+      this.bridge.completeClipboardRead(requestId, undefined, 'cancelled');
+      return;
+    }
+    if (result !== PasteButtonOnClickResult.SUCCESS) {
+      this.clipboardPrompt = '';
+      this.bridge.completeClipboardRead(requestId, undefined, 'permission_denied');
+      return;
+    }
+    pasteboard.getSystemPasteboard().getData().then((data: pasteboard.PasteData) => {
+      if (this.clipboardPrompt !== requestId) {
+        return;
+      }
+      this.clipboardPrompt = '';
+      this.bridge.completeClipboardRead(requestId, data.getPrimaryText());
+    }).catch((error: BusinessError) => {
+      if (this.clipboardPrompt !== requestId) {
+        return;
+      }
+      this.clipboardPrompt = '';
+      Log.warn('clipboard read after PasteButton failed');
+      this.bridge.completeClipboardRead(requestId, undefined, 'permission_denied');
+    });
+  }
+
   @Builder
   topBar() {
     Row({ space: 10 }) {
@@ -477,6 +517,57 @@ export struct BrowserView {
           .width('100%')
           .height('100%')
           .justifyContent(FlexAlign.Center)
+        }
+
+        if (this.clipboardPrompt.length > 0) {
+          Column() {
+            Column({ space: 14 }) {
+              Text(AppService.tr('clipboard_read_title'))
+                .fontSize(16)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(Palette.textPrimary)
+              Text(AppService.tr('clipboard_read_hint'))
+                .fontSize(13)
+                .fontColor(Palette.textSecondary)
+                .lineHeight(20)
+              Row({ space: 12 }) {
+                Row() {
+                  PasteButton({ icon: PasteIconStyle.LINES, text: PasteDescription.PASTE })
+                    .fontSize(14)
+                    .height(40)
+                    .width('100%')
+                    .backgroundColor(Palette.accent)
+                    .fontColor(Palette.onAccent)
+                    .borderRadius(10)
+                    .onClick((event: ClickEvent, result: PasteButtonOnClickResult) => {
+                      this.finishClipboardRead(result);
+                    })
+                }
+                .layoutWeight(1)
+                .height(40)
+                .alignItems(VerticalAlign.Center)
+
+                Button(AppService.tr('cancel'))
+                  .fontSize(14)
+                  .height(40)
+                  .layoutWeight(1)
+                  .backgroundColor(Palette.surfaceRaised)
+                  .fontColor(Palette.textPrimary)
+                  .borderRadius(10)
+                  .onClick(() => this.finishClipboardRead(undefined))
+              }
+              .width('100%')
+            }
+            .width('88%')
+            .padding(20)
+            .backgroundColor(Palette.surface)
+            .borderRadius(16)
+            .border({ width: 1, color: Palette.stroke })
+          }
+          .width('100%')
+          .height('100%')
+          .justifyContent(FlexAlign.Center)
+          .backgroundColor('#E60B0E14')
         }
 
         if (this.progress > 0 && this.progress < 100) {

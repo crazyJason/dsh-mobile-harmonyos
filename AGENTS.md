@@ -81,10 +81,11 @@ pwsh -File scripts/verify.ps1 -SkipBuild
 
 ### 2026-12-25 进度（`dev/android-0.8.14-parity`）
 
-- **代码**：已追平上游 Android 0.8.14 / 插件 0.9.19（任务进度 SSE + 15s 轮询、常驻通知、实况窗、桌面卡片、八语言、12 项原生桥、RemoteHost、崩溃摘要等，见 `54315a0`）；设备端自检扩展至 **52 项**；`scripts/verify.ps1` **73 项全过**。
+- **代码**：已追平上游 Android 0.8.14 / 插件 0.9.19（任务进度 SSE + 15s 轮询、常驻通知、实况窗、桌面卡片、八语言、原生桥、RemoteHost、崩溃摘要等，见 `54315a0`）；设备端自检扩展至 **52 项**（第八轮起 **53 项**）；`scripts/verify.ps1` **73 项全过**。
 - **真机验收**（HUAWEI Mate 60 Pro+ / HarmonyOS 7，见 `docs/TESTING.md` §11.8）：TC-01、TC-04（远程粘贴配对）、TC-19、TC-20、TC-35（SSE + 常驻通知）、TC-36、TC-38、TC-40 PASS；TC-14 的 HTTP 429 限流与恢复已复现。实况窗因设备未获华为 PROGRESS 场景权限（`1003500005`）按设计降级为普通通知。真机暴露并修复两处界面缺陷（设备卡片语言标签硬编码中文、`⚙`/`⟳` 字形异常，见 `9486ee0`）。
 - **本机构建路径**：DevEco Studio 26.0 安装在 `D:\Programs\DevEco Studio`，`scripts/build.ps1` / `install.ps1` 的默认候选路径未包含它，运行时需设 `DEVECO_STUDIO_HOME`；`pwsh` 未加入 PATH，在 PowerShell 中直接 `& ./scripts/verify.ps1` 即可。
-- **待复测**：TC-02（52 项自检，入口仅在空列表，跑它需清掉现有配对数据）、TC-32/33/34（扫码 UI）、TC-37（真实文件选择器/分享面板）、TC-39（崩溃摘要）、TC-13/15/16/17/18B。按 `docs/TESTING.md` §12 顺序继续；功能缺口见 [ARCHITECTURE §15](docs/ARCHITECTURE.md#15-已知缺口与后续工作)。
+- **待复测**：TC-37 真实 DSH 页 `files.save`/`files.share` finish 与系统文件选择器/分享面板、TC-39（崩溃摘要）、TC-22/23（续期/删除后 Cookie 清理）、TC-13/15/16/17/18B、TC-32/33/34 的实码扫码（第八轮只确认扫码界面与取消路径）。按 `docs/TESTING.md` §12 顺序继续；功能缺口见 [ARCHITECTURE §15](docs/ARCHITECTURE.md#15-已知缺口与后续工作)。
+- **第八轮原生桥（22:10–22:17，真机 + 桥接桩）**：原生桥由 12 项扩至 **15 项**（新增 `files.pick`、`camera.capture`、`clipboard.read`），自检 **53 项**；真机实测 `CAPS:15`、PasteButton 授权后 `clipboard.read`、系统 DocumentViewPicker `files.pick`、系统 CameraPicker `camera.capture` 与取消路径全部 PASS（`docs/TESTING.md` §11.10）。同构建再次确认系统扫码界面可拉起、取消后无错误文案（TC-32 前半 / TC-34）。
 
 **日志与签名的三条真机结论（都踩过）**：
 
