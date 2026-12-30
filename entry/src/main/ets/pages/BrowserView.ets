@@ -147,12 +147,18 @@ export struct BrowserView {
     const source: string = item.getFullPath();
     const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker();
     const options: picker.DocumentSaveOptions = { newFileNames: [name] };
-    documentPicker.save(options).then((uris: Array<string>) => {
+    documentPicker.save(options).then(async (uris: Array<string>): Promise<void> => {
       if (uris.length === 0) {
         return;
       }
       try {
-        fileIo.copyFileSync(source, uris[0]);
+        // Open the picker URI first: copyFile expects a path or a file descriptor.
+        const target: fileIo.File = await fileIo.open(uris[0], fileIo.OpenMode.READ_WRITE | fileIo.OpenMode.TRUNC);
+        try {
+          await fileIo.copyFile(source, target.fd);
+        } finally {
+          await fileIo.close(target);
+        }
       } catch (error) {
         Log.warn('could not write the picked download destination');
         promptAction.showToast({ message: AppService.tr('browser_save_failed') });
